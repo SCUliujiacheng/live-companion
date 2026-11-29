@@ -2,7 +2,7 @@
 
 给 B 站观众使用的 **Windows 桌面陪聊助手**。登录自己的 B 站账号、连接 AI、打开主播的直播间，结合主播声音和新弹幕生成简短接话。默认通过 **ChatGPT 账号登录 + 本地声音识别** 使用，也保留自行填写 API 的方式。支持确认后发送和可取消倒计时的自动接话。
 
-**[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.1/LiveCompanion-Setup-0.2.1-x64.exe)**，或到 [发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.1) 下载便携版与校验值。程序按 [MIT 许可证](LICENSE) 免费开放，可以把安装包分享给朋友；每个人使用自己的 B 站账号和 AI 账号或 API Key。无需 Chrome 商店、浏览器开发者模式、Node.js 或自建服务器。ChatGPT 路线使用账号获准的模型与用量；API 路线由对应服务商单独计费，不含无限免费调用。
+**[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.2/LiveCompanion-Setup-0.2.2-x64.exe)**，或到 [发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.2) 下载便携版与校验值。程序按 [MIT 许可证](LICENSE) 免费开放，可以把安装包分享给朋友；每个人使用自己的 B 站账号和 AI 账号或 API Key。无需 Chrome 商店、浏览器开发者模式、Node.js 或自建服务器。ChatGPT 路线使用账号获准的模型与用量；API 路线由对应服务商单独计费，不含无限免费调用。
 
 [查看发行文件](https://github.com/SCUliujiacheng/live-companion/releases) · [Windows 上手指南](docs/WINDOWS-QUICKSTART.md) · [隐私说明](PRIVACY.md) · [反馈问题](https://github.com/SCUliujiacheng/live-companion/issues)
 
@@ -12,8 +12,8 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LiveCompanion-Setup-0.2.1-x64.exe` | 安装版，安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。 |
-| `LiveCompanion-Portable-0.2.1-x64.exe` | 便携启动版，直接运行。应用数据仍保存在当前用户的应用数据目录，并非全部保存在 EXE 旁边。 |
+| `LiveCompanion-Setup-0.2.2-x64.exe` | 安装版，安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。 |
+| `LiveCompanion-Portable-0.2.2-x64.exe` | 便携启动版，直接运行。应用数据仍保存在当前用户的应用数据目录，并非全部保存在 EXE 旁边。 |
 
 1. 安装或运行程序，在左侧 B 站页面通过 B 站自己的登录入口登录。应用使用独立登录状态，已有 Chrome / Edge 登录不会被自动导入。
 2. 在顶部粘贴 `https://live.bilibili.com/房间号`，或直接输入房间号，点击「打开直播间」。确认直播正在播放，能听到主播声音。
