@@ -152,8 +152,8 @@
     const composer = findComposer();
     if (!composer) return { ok: false, error: '无法唯一识别弹幕输入框和发送按钮，请检查登录状态或页面布局' };
     const { input, button } = composer;
-    if (readInput(input).trim() || document.activeElement === input) return { ok: false, error: '你正在输入弹幕，助手不会覆盖或插入文字' };
-    if (disabled(input) || input.readOnly || disabled(button)) return { ok: false, error: '网页暂不允许发送，请检查登录、禁言或冷却状态' };
+    if (readInput(input) !== '' || document.activeElement === input) return { ok: false, error: '你正在输入弹幕，助手不会覆盖或插入文字' };
+    if (disabled(input) || input.readOnly) return { ok: false, error: '网页暂不允许发送，请检查登录、禁言或冷却状态' };
     if (input.maxLength > 0 && text.length > input.maxLength) return { ok: false, error: '文字超过网页弹幕长度限制' };
 
     let timer;
@@ -185,7 +185,7 @@
       writeInput(input, text);
       await new Promise(resolve => setTimeout(resolve, 80));
       if (finished) return await result;
-      if (sendGeneration !== cancelGeneration || !stillInRoom() || session?.id !== sessionId || !input.isConnected || !button.isConnected || readInput(input) !== text || document.activeElement === input || disabled(button)) {
+      if (sendGeneration !== cancelGeneration || !stillInRoom() || session?.id !== sessionId || !input.isConnected || !button.isConnected || readInput(input) !== text || document.activeElement === input || disabled(input) || input.readOnly || !visible(input) || !visible(button) || disabled(button)) {
         complete({ ok: false, error: '页面或输入状态已改变，已取消发送' });
       } else {
         // Once clicked, no retry is attempted even if the page response is lost.

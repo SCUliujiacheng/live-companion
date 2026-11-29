@@ -10,14 +10,24 @@ import {join,resolve,dirname,basename} from 'node:path';
 const root=resolve(import.meta.dirname,'..');
 const profile=await mkdtemp(join(tmpdir(),'live-companion-app-smoke-'));
 const requests=[];
+const speechText='今天聊聊喜欢的电影，你们最近有看什么电影吗？';
+const viewerText='有没有推荐的电影呀';
+let receivedJointContext=false;
 const server=createServer(async(req,res)=>{
   const buffers=[];for await(const chunk of req)buffers.push(chunk);
   const body=Buffer.concat(buffers);requests.push({at:Date.now(),path:req.url,bytes:body.length});
   res.setHeader('Content-Type','application/json');
-  if(req.url.endsWith('/audio/transcriptions'))res.end(JSON.stringify({text:'今天聊聊喜欢的电影，你们最近有看什么电影吗？'}));
+  if(req.url.endsWith('/audio/transcriptions'))res.end(JSON.stringify({text:speechText}));
   else if(req.url.endsWith('/models'))res.end(JSON.stringify({data:[{id:'test-transcription'}]}));
   else if(req.url.endsWith('/chat/completions')){
-    const request=JSON.parse(body),isTest=request.max_tokens===12;
+    const request=JSON.parse(body);
+    const userMessage=request.messages.find(message=>message.role==='user');
+    const isTest=request.messages.length===1&&userMessage?.content==='Reply only OK.';
+    if(!isTest){
+      const {events}=JSON.parse(userMessage.content);
+      receivedJointContext ||= events.some(event=>event.kind==='speech'&&event.text===speechText) &&
+        events.some(event=>event.kind==='chat'&&event.user==='观众A'&&event.text===viewerText);
+    }
     res.end(JSON.stringify({choices:[{message:{content:isTest?'OK':JSON.stringify({action:'reply',text:'最近想找部轻松的电影看',reason:'接电影话题',confidence:.96,scene:'chat',respondsToSelf:false})}}]}));
   }else{res.statusCode=404;res.end('{}');}
 });
@@ -79,9 +89,10 @@ try{
   await ui.locator('#start-button').click();
   await ui.waitForFunction(()=>['陪聊中','需要处理'].includes(document.querySelector('#status-label').textContent));
   assert.equal(await ui.locator('#status-label').textContent(),'陪聊中',await ui.locator('#feedback').textContent());
-  await roomEval('addChat("观众A","有没有推荐的电影呀"); true');
+  await roomEval(`addChat("观众A",${JSON.stringify(viewerText)}); true`);
   await waitForPendingCandidate(ui,{mode:'review'});
   assert.ok(requests.some(request=>request.path.endsWith('/audio/transcriptions')&&request.bytes>1000),'real captured WAV reached fake transcription endpoint');
+  assert.ok(receivedJointContext,'a single generation request included the streamer transcript and the new viewer message');
   assert.equal(await roomEval('sent.length'),0,'review mode never posts by timer');
   await ui.locator('#send-now-button').click();
   await ui.waitForFunction(()=>document.querySelector('#sent-count').textContent.includes('1 条'));
@@ -108,7 +119,7 @@ try{
   await ui.locator('#stop-button').click();
   assert.deepEqual(errors,[]);
   await captureScreenshot('desktop-integration.png');
-  const results={ok:true,checks:['desktop bootstrap','remote isolation','API settings and provider switching','local chat and transcription tests','real tab audio to WAV to HTTP','model candidate','manual send and echo','automatic countdown and single send','pause pending reply without late post','stop'],requests};
+  const results={ok:true,checks:['desktop bootstrap','remote isolation','API settings and provider switching','local chat and transcription tests','real tab audio to WAV to HTTP','one model request with streamer speech and new viewer danmaku','model candidate','manual send and echo','automatic countdown and single send','pause pending reply without late post','stop'],requests};
   await writeFile(join(root,'output/playwright/desktop-integration.json'),JSON.stringify(results,null,2));
   console.log(JSON.stringify(results,null,2));
 }catch(error){

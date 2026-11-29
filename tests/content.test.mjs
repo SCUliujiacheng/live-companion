@@ -33,6 +33,12 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     assert.equal(events[0].text, '聊到哪里啦');
     assert.equal(events[0].user, '观众A');
 
+    const draft = page.locator('textarea');
+    await draft.fill('  ');
+    await draft.evaluate(element => element.blur());
+    assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'whitespace', text: '不要覆盖' })).ok, false);
+    assert.equal(await draft.inputValue(), '  ', 'whitespace typed by the viewer is a draft too');
+
     await page.locator('textarea').fill('用户还没写完');
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'busy', text: '不能覆盖' })).ok, false);
     assert.equal(await page.locator('textarea').inputValue(), '用户还没写完');
@@ -55,6 +61,17 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     assert.equal(await page.evaluate(() => window.clickCount), 0);
     await page.locator('textarea').fill('');
     await page.locator('textarea').evaluate(element => element.blur());
+    await draft.evaluate(element => element.addEventListener('input', () => { element.readOnly = true; }, { once: true }));
+    assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'just-muted', text: '不应发出' })).ok, false);
+    assert.equal(await page.evaluate(() => window.clickCount), 0, 'a composer locked during editing must not submit');
+    assert.equal(await draft.inputValue(), '');
+
+    await draft.evaluate(element => {
+      element.readOnly = false;
+      const button = document.querySelector('.send-button');
+      button.disabled = true;
+      element.addEventListener('input', () => { button.disabled = !element.value.trim(); });
+    });
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'send-one', text: '接个话' })).ok, true);
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'send-one', text: '接个话' })).ok, false);
     assert.equal(await page.evaluate(() => window.clickCount), 1);
