@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: verify-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/wip/windows-desktop' && !contains(github.event.head_commit.message, '[windows-preview]') }}
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -119,3 +119,22 @@ jobs:
         run: |
           TAG="v0.2.0-preview.${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" release-assets/* --target "$GITHUB_SHA" --prerelease --title "Windows 0.2.0 acceptance preview ${GITHUB_RUN_NUMBER}" --notes-file docs/WINDOWS-PREVIEW-NOTES.md
+
+  windows-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[windows-release]')
+    needs: [verify, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-applications
+          path: release-assets
+      - name: Publish the tested Windows packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          gh release create "v$VERSION" release-assets/* --target "$GITHUB_SHA" --latest --title "直播搭子 $VERSION · Windows x64" --notes-file docs/WINDOWS-RELEASE.md

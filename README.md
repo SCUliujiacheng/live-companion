@@ -2,18 +2,18 @@
 
 给 B 站观众使用的 **Windows 桌面陪聊助手**。登录自己的 B 站账号、连接 AI、打开主播的直播间，结合主播声音和新弹幕生成简短接话。默认通过 **ChatGPT 账号登录 + 本地声音识别** 使用，也保留自行填写 API 的方式。支持确认后发送和可取消倒计时的自动接话。
 
-**桌面 0.2.0 当前处于测试与打包阶段，实际可下载文件以 Releases 为准。** 程序按 [MIT 许可证](LICENSE) 免费开放，可以把安装包分享给朋友；每个人使用自己的 B 站账号和 AI 账号或 API Key。无需 Chrome 商店、浏览器开发者模式、Node.js 或自建服务器。ChatGPT 路线使用账号获准的模型与用量；API 路线由对应服务商单独计费，不含无限免费调用。
+**[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.1/LiveCompanion-Setup-0.2.1-x64.exe)**，或到 [发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.1) 下载便携版与校验值。程序按 [MIT 许可证](LICENSE) 免费开放，可以把安装包分享给朋友；每个人使用自己的 B 站账号和 AI 账号或 API Key。无需 Chrome 商店、浏览器开发者模式、Node.js 或自建服务器。ChatGPT 路线使用账号获准的模型与用量；API 路线由对应服务商单独计费，不含无限免费调用。
 
 [查看发行文件](https://github.com/SCUliujiacheng/live-companion/releases) · [Windows 上手指南](docs/WINDOWS-QUICKSTART.md) · [隐私说明](PRIVACY.md) · [反馈问题](https://github.com/SCUliujiacheng/live-companion/issues)
 
 ## 安装与第一次使用
 
-桌面版面向 Windows x64，构建完成后的文件名如下。请在 [Releases](https://github.com/SCUliujiacheng/live-companion/releases) 确认该次发布实际附带的文件；旧扩展 ZIP 不能替代桌面安装包。
+桌面版面向 Windows x64，提供以下两种文件。请在 [Releases](https://github.com/SCUliujiacheng/live-companion/releases) 确认该次发布实际附带的文件；旧扩展 ZIP 不能替代桌面安装包。
 
 | 文件 | 用途 |
 | --- | --- |
-| `LiveCompanion-Setup-0.2.0-x64.exe` | 安装版，安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。 |
-| `LiveCompanion-Portable-0.2.0-x64.exe` | 便携启动版，直接运行。应用数据仍保存在当前用户的应用数据目录，并非全部保存在 EXE 旁边。 |
+| `LiveCompanion-Setup-0.2.1-x64.exe` | 安装版，安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。 |
+| `LiveCompanion-Portable-0.2.1-x64.exe` | 便携启动版，直接运行。应用数据仍保存在当前用户的应用数据目录，并非全部保存在 EXE 旁边。 |
 
 1. 安装或运行程序，在左侧 B 站页面通过 B 站自己的登录入口登录。应用使用独立登录状态，已有 Chrome / Edge 登录不会被自动导入。
 2. 在顶部粘贴 `https://live.bilibili.com/房间号`，或直接输入房间号，点击「打开直播间」。确认直播正在播放，能听到主播声音。
@@ -30,11 +30,11 @@
 | 接入方式 | 聊天 | 听懂声音 | 需要准备 |
 | --- | --- | --- | --- |
 | 登录账号（默认） | ChatGPT 账号授权的模型和用量 | 本机识音模型 | 官方登录授权、首次下载模型，无需 API Key。 |
-| 填写 API | 自选 OpenAI 兼容聊天服务 | 自选兼容转写服务 | 两组服务地址、Key 和模型。 |
+| 填写 API | 自选 OpenAI 兼容聊天服务 | 选择本机识音，或填写兼容转写服务 | 本机识音只需聊天服务的地址、Key 和模型。 |
 
 ChatGPT 显示「已登录，待授权用量」时，点击「授权 ChatGPT 用量」继续。连接后可选模型、测试聊天、打开用量页面，也可换账号；可用模型与额度以账号实际状态为准。其他服务商的网页登录适配尚未实现，当前可通过兼容 API 接入。
 
-选择「填写 API」后显示以下两组配置：
+选择「填写 API」后，若只有一个聊天 Key，选本地识音并下载模型。使用云端转写时再填写第二组配置。
 
 | 设置 | 默认值 |
 | --- | --- |
@@ -63,7 +63,7 @@ Codex 用于本项目开发与模拟联调；当前开发对话不会自动连�
 
 数据保存在 Electron `userData` 目录，Windows 通常位于 `%APPDATA%\直播搭子\`。`settings.json` 保存聊天与 API 设置，`ai-settings.json` 保存 AI 路线与模型选择；账号凭据和识音模型在各自子目录中。分享安装包即可，不要一起分享个人应用数据目录。
 
-ChatGPT 路线在本机转写声音，将文字上下文和弹幕交给 ChatGPT；API 路线把声音片段交给转写服务，把文字交给聊天服务。程序没有开发者运营的数据服务器，不把音频保存为录音文件。第三方的数据处理规则由该服务决定，详见 [隐私说明](PRIVACY.md)。
+ChatGPT 路线在本机转写声音，将文字上下文和弹幕交给 ChatGPT；选择本地识音时声音留在电脑，选择转写 API 时声音片段会交给该服务；两种方式都会把文字交给聊天服务。程序没有开发者运营的数据服务器，不把音频保存为录音文件。第三方的数据处理规则由该服务决定，详见 [隐私说明](PRIVACY.md)。
 
 ## 挂着陪聊时
 
@@ -80,7 +80,7 @@ ChatGPT 路线在本机转写声音，将文字上下文和弹幕交给 ChatGPT�
 
 **ChatGPT 官方登录后的真实模型调用、真实 OpenAI API 转写与回复质量，以及桌面程序使用真实 B 站账号发送，尚未完成端到端验证。** 当前开发联调使用本地模拟 AI，模拟测试通过不代表上述真实链路已验证。桌面音频、本地识音、完整程序和最终 EXE 的当次验证结果以对应发布说明为准。
 
-B 站网页结构会变化，网页适配不等于官方接口。无法识别弹幕或输入框时，先结束陪聊并检查更新。直播流、音频分段和 API 请求均有延迟，因此不属于零延迟语音助手。
+请在符合 [B 站用户协议](https://www.bilibili.com/blackboard/protocal/licence.html) 和直播间规则的场景中使用网页自动化。B 站网页结构会变化，网页适配不等于官方接口。无法识别弹幕或输入框时，先结束陪聊并检查更新。直播流、音频分段和 API 请求均有延迟，因此不属于零延迟语音助手。
 
 ## 浏览器扩展仍可选用
 
