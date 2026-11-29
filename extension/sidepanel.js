@@ -6,9 +6,11 @@ const isDesktop = Boolean(globalThis.desktopAPI);
 const defaults = DEFAULT_SETTINGS;
 let state = { status: 'idle', room: null, mode: 'review', singing: false, level: 0, events: [], logs: [], pending: null, sentCount: 0, activity: '' };
 let savedSettings = { ...defaults, chat: { ...defaults.chat }, transcription: { ...defaults.transcription } };
-let actionBusy = false;
+let actionBusy = '';
 let settingsBusy = false;
 let settingsLoaded = !hasRuntime;
+let desktopControlsChanged;
+let preferredDesktopMode = 'review';
 let eventSignature = '';
 let logSignature = '';
 let lastStateError = '';
@@ -81,6 +83,11 @@ function collectSettings() {
     };
   }
   if (usesAccountAI()) settings.rememberKeys = savedSettings.rememberKeys;
+  if (isDesktop && document.body.dataset.interfaceMode === 'basic') {
+    for (const key of ['nickname', 'style', 'roomNotes', 'minIntervalSec', 'countdownSec', 'maxLength']) {
+      settings[key] = savedSettings[key];
+    }
+  }
   return normalizeSettings(settings);
 }
 
@@ -137,11 +144,13 @@ function showSettings(open) {
   $('settings-view').hidden = !open;
   $('companion-view').hidden = open;
   $('open-settings').hidden = open;
+  if (!open && isDesktop && document.body.dataset.interfaceMode === 'basic' && $('feedback').dataset.kind === 'success') announce('');
   for (const button of document.querySelectorAll('.reveal-key')) {
     $(button.dataset.input).type = 'password';
     button.textContent = '显示';
   }
   if (open) $('close-settings').focus();
+  else if (isDesktop && document.body.dataset.interfaceMode === 'basic') $('basic-action').focus();
   else $('open-settings').focus();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -161,6 +170,7 @@ async function clearLocalData() {
       $(`${kind}-test-result`).hidden = true;
     }
     for (const button of document.querySelectorAll('.reveal-key')) button.textContent = '显示';
+    preferredDesktopMode = 'review';
     document.querySelector('input[name="mode"][value="review"]').checked = true;
     updateModeDescription();
     renderState(result.state || { status: 'idle', room: null, mode: 'review', singing: false, level: 0, events: [], logs: [], pending: null, sentCount: 0, error: '', activity: '已清除本机数据', pausedReason: '' });
@@ -191,7 +201,8 @@ function renderControls() {
     section.hidden = accountAI || (section.hasAttribute('data-cloud-speech') && usesLocalSpeech());
   }
   for (const input of document.querySelectorAll('#settings-form input, #settings-form select, #settings-form textarea, #settings-form .reveal-key')) {
-    input.disabled = !settingsLoaded || settingsBusy || Boolean(input.closest('[data-api-only][hidden]'));
+    input.disabled = !settingsLoaded || settingsBusy || Boolean(input.closest('[data-api-only][hidden]')) ||
+      (isDesktop && document.body.dataset.interfaceMode === 'basic' && Boolean(input.closest('[data-interface-only="pro"]')));
   }
   $('start-button').hidden = active;
   $('pause-button').hidden = !active;
@@ -210,6 +221,11 @@ function renderControls() {
   $('clear-data').disabled = !hasRuntime || !settingsLoaded || settingsBusy || actionBusy;
   if ($('copy-chat-service')) $('copy-chat-service').disabled = !settingsLoaded || settingsBusy || usesLocalSpeech();
   $('save-settings').textContent = !settingsLoaded ? '正在读取设置…' : settingsBusy ? '正在保存 / 检查…' : '保存设置';
+  desktopControlsChanged?.({
+    status: state.status, room: state.room, mode: state.mode, error: state.error || state.pausedReason,
+    singing: state.singing, sentCount: state.sentCount || 0, loaded: settingsLoaded, busy: Boolean(actionBusy || settingsBusy), action: actionBusy,
+    hasChatKey: Boolean(savedSettings.chat.apiKey), hasSpeechKey: Boolean(savedSettings.transcription.apiKey),
+  });
 }
 
 function timestamp(at) {
@@ -319,6 +335,9 @@ function renderState(next) {
     const radio = document.querySelector(`input[name="mode"][value="${state.mode === 'auto' ? 'auto' : 'review'}"]`);
     radio.checked = true;
     updateModeDescription();
+  } else if (isDesktop) {
+    document.querySelector(`input[name="mode"][value="${preferredDesktopMode}"]`).checked = true;
+    updateModeDescription();
   }
   if (state.error && state.error !== lastStateError) {
     announce(state.error, 'error');
@@ -332,7 +351,7 @@ function renderState(next) {
 
 async function runAction(type, payload = {}) {
   if (actionBusy || !settingsLoaded) return;
-  actionBusy = true;
+  actionBusy = type;
   renderControls();
   try {
     const result = await command(type, payload);
@@ -343,7 +362,7 @@ async function runAction(type, payload = {}) {
   } catch (error) {
     announce(error.message, 'error');
   } finally {
-    actionBusy = false;
+    actionBusy = '';
     renderControls();
   }
 }
@@ -354,22 +373,37 @@ $('settings-form').addEventListener('submit', (event) => { event.preventDefault(
 $('test-chat').addEventListener('click', () => { void saveFromGesture('chat'); });
 $('test-transcription').addEventListener('click', () => { void saveFromGesture('transcription'); });
 $('clear-data').addEventListener('click', () => { void clearLocalData(); });
-$('start-button').addEventListener('click', () => {
+function startSession(mode) {
   if ((!usesAccountAI() && !savedSettings.chat.apiKey) || (!usesLocalSpeech() && !savedSettings.transcription.apiKey)) {
     showSettings(true);
     announce(usesLocalSpeech() ? '请填写并保存聊天 API Key。' : '先填写聊天和转写服务的 API Key 并保存，就可以开始陪聊。', 'error');
     return;
   }
   announce('');
-  void runAction('start', { mode: selectedMode() });
-});
+  void runAction('start', { mode });
+}
+$('start-button').addEventListener('click', () => startSession(selectedMode()));
+// The two desktop views operate the same session and share its busy/error handling.
+export function connectDesktopControls(onChange) {
+  desktopControlsChanged = onChange;
+  renderControls();
+  return {
+    startAuto: () => startSession('auto'),
+    stop: () => runAction('stop'),
+    openSettings: () => showSettings(true),
+    refresh: renderControls,
+  };
+}
 if (isDesktop) window.addEventListener('desktop-ai-state', renderControls);
 $('pause-button').addEventListener('click', () => { void runAction(state.status === 'paused' ? 'resume' : 'pause'); });
 $('stop-button').addEventListener('click', () => { void runAction('stop'); });
 $('cancel-button').addEventListener('click', () => { void runAction('cancel'); });
 $('send-now-button').addEventListener('click', () => { void runAction('send-now'); });
 $('singing-toggle').addEventListener('change', (event) => { void runAction('singing', { value: event.target.checked }); });
-for (const radio of document.querySelectorAll('input[name="mode"]')) radio.addEventListener('change', updateModeDescription);
+for (const radio of document.querySelectorAll('input[name="mode"]')) radio.addEventListener('change', () => {
+  if (isDesktop) preferredDesktopMode = selectedMode();
+  updateModeDescription();
+});
 for (const kind of ['chat', 'transcription']) {
   $(`${kind}-base-url`).addEventListener('input', () => {
     const nextBase = cleanBase($(`${kind}-base-url`).value);

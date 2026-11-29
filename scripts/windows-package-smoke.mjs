@@ -155,7 +155,8 @@ async function launchAndCheck(executablePath, label, allowDownload) {
     assert.equal(await ui.evaluate(() => typeof window.require), 'undefined', 'privileged UI is sandboxed');
     const version = await ui.evaluate(() => window.desktopAPI.getVersion());
     assert.match(version, /^\d+\.\d+\.\d+/);
-    await ui.locator('#open-settings').click();
+    assert.equal(await ui.locator('body').getAttribute('data-interface-mode'),'basic');
+    await ui.locator('#basic-ai-settings').click();
     await ui.waitForFunction(() => document.body.dataset.aiReady === 'true');
     const state = await ui.evaluate(() => window.desktopAPI.command('ai-get-state'));
     assert.equal(state.ok, true, 'real preload and allowlisted IPC work from packaged UI');

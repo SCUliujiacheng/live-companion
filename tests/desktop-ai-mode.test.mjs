@@ -30,6 +30,7 @@ test('one chat key and local speech can start from the desktop settings panel', 
   }, DEFAULT_SETTINGS);
   await page.goto('https://desktop.test/desktop/ui/index.html');
   await page.waitForFunction(() => document.body.dataset.ready === 'true' && document.body.dataset.aiReady === 'true');
+  await page.locator('input[name="interface-mode"][value="pro"]').check();
   await page.locator('#open-settings').click();
   await page.locator('input[name="ai-mode"][value="api"]').check();
   await page.locator('#api-speech-mode').selectOption('api-local');

@@ -14,6 +14,72 @@ let aiState = { mode: 'chatgpt-local', chatgptModel: '', chatgpt: { connected: f
 let aiLoaded = false;
 let aiBusy = '';
 let sessionActive = false;
+let panelState;
+let panelControls;
+const interfaceModeKey = 'live-companion.interface-mode';
+
+function setInterfaceMode(mode, remember = true) {
+  document.body.dataset.interfaceMode = mode;
+  document.querySelector(`input[name="interface-mode"][value="${mode}"]`).checked = true;
+  if (remember) {
+    try { localStorage.setItem(interfaceModeKey, mode); } catch { /* The current window still works without storage. */ }
+  }
+  panelControls?.refresh();
+  $('desktop-sidebar').scrollTop = 0;
+}
+
+// Derive the primary action from the same session and saved AI configuration used by the professional view.
+function basicStep() {
+  const panel = panelState;
+  if (!panel?.loaded || (!aiLoaded && aiBusy)) return { label: '正在准备…', hint: '正在读取连接设置。' };
+  if (!aiLoaded) return { label: '重新读取 AI 连接', hint: '暂时无法读取 AI 设置，请重试。', action: 'retry' };
+  if (panel.action === 'start') return { label: '正在开始…', title: '正在连接直播间', hint: '正在准备 AI 和直播声音。' };
+  if (panel.action === 'stop') return { label: '正在结束…', hint: '正在停止监听。' };
+  if (['starting', 'listening', 'paused'].includes(panel.status)) {
+    const review = panel.status !== 'starting' && panel.mode === 'review';
+    const title = panel.status === 'paused' ? '陪聊已暂停' : panel.status === 'starting' ? '正在连接直播间' : review ? '正在确认模式中陪聊' : '正在自动陪聊';
+    const hint = panel.status === 'paused' ? panel.error || '结束后可以重新开始陪聊。'
+      : review ? '切回专业模式可以查看和确认回复。'
+      : panel.singing ? '当前已暂停接话，正在听歌。' : panel.room?.title || '正在听主播说话，留意新弹幕。';
+    return { title, hint, label: '结束陪聊', action: 'stop', active: true };
+  }
+  if (toolbarBusy || roomStatus.loading) return { label: '正在打开直播间…', hint: '等待直播页面加载。' };
+  if (validStandardRoomId()) return { label: '打开标准直播页', hint: '切换到标准直播页后即可使用陪聊。', action: 'standard' };
+  if (!panel.room?.roomId) return { label: '输入直播间号', hint: '在顶部输入房间号，或粘贴 B 站直播间链接。', action: 'room' };
+  if (roomStatus.loggedIn === false) return { label: '刷新登录状态', hint: '请在左侧 B 站页面登录，完成后刷新。', action: 'reopen' };
+  const usesAccount = aiState.mode === 'chatgpt-local';
+  const cloudSpeech = aiState.mode === 'api';
+  if (usesAccount ? !(aiState.chatgpt.connected && aiState.chatgpt.sharing) : !panel.hasChatKey || (cloudSpeech && !panel.hasSpeechKey)) {
+    return { label: '连接 AI', hint: '登录 ChatGPT 或填写自己的 API，即可连接聊天服务。', action: 'settings' };
+  }
+  if (!cloudSpeech && ['loading', 'downloading'].includes(aiState.speech.status)) {
+    return { label: '正在准备语音识别…', hint: '请稍候，可以在 AI 连接里查看进度。' };
+  }
+  if (!cloudSpeech && (!aiState.speech.cached || aiState.speech.status === 'error') && aiState.speech.status !== 'ready') {
+    return { label: aiState.speech.cached ? '重新加载识音模型' : '下载识音模型', hint: aiState.speech.cached ? '本地识音加载失败，可以重试。' : '首次使用需下载约 80 MB，之后可直接开始陪聊。', action: 'prepare' };
+  }
+  return { label: '开始自动陪聊', hint: '根据主播的声音和新弹幕，用你的 B 站账号自动发言。', action: 'start' };
+}
+
+function renderBasic() {
+  if (document.body.dataset.interfaceMode !== 'basic') return;
+  const step = basicStep();
+  for (const [id, text] of [['basic-title', step.title || 'AI 自动陪聊'], ['basic-status', step.hint], ['basic-action-label', step.label]]) {
+    if ($(id).textContent !== text) $(id).textContent = text;
+  }
+  $('basic-view').dataset.active = String(Boolean(step.active));
+  $('basic-action').disabled = !hasDesktop || !step.action || Boolean(panelState?.busy) || Boolean(aiBusy);
+  $('basic-ai-settings').hidden = Boolean(step.active) || step.action === 'settings';
+  const count = panelState?.sentCount || 0;
+  $('basic-count').hidden = !step.active && !count;
+  const sent = `已发送 ${count} 条`;
+  if ($('basic-count').textContent !== sent) $('basic-count').textContent = sent;
+}
+
+function openBasicSettings() {
+  panelControls?.openSettings();
+  $('desktop-sidebar').scrollTop = 0;
+}
 
 function aiFeedback(text = '', kind = '') {
   $('ai-feedback').textContent = text;
@@ -161,6 +227,7 @@ function updateRoomStatus(update = {}) {
   else if (roomStatus.loading) toolbarFeedback('直播页面加载中', 'loading');
   else if (roomStatus.loggedIn === true) toolbarFeedback('已登录 B 站', 'ready');
   else toolbarFeedback(roomStatus.loggedIn === false ? '尚未登录 B 站' : '登录待确认');
+  renderBasic();
 }
 
 function normalizeRoomUrl(value) {
@@ -186,7 +253,7 @@ async function roomCommand(type, payload = {}) {
     else updateRoomStatus({ error: '', ...(payload.url ? { url: payload.url } : {}), ...(type === 'logout-room' ? { loggedIn: false } : {}) });
   } catch (error) {
     updateRoomStatus({ error: error?.message || '无法打开直播页面，请检查网络后重试。', loading: false });
-  } finally { toolbarBusy = false; updateToolbarControls(); }
+  } finally { toolbarBusy = false; updateToolbarControls(); renderBasic(); }
 }
 
 function postCapture(type, payload) {
@@ -353,6 +420,27 @@ window.addEventListener('pagehide', () => {
 }, { once: true });
 
 updateToolbarControls();
+let initialMode = 'basic';
+try { if (localStorage.getItem(interfaceModeKey) === 'pro') initialMode = 'pro'; } catch { /* Use the default. */ }
+setInterfaceMode(initialMode, false);
+for (const input of document.querySelectorAll('input[name="interface-mode"]')) {
+  input.addEventListener('change', () => { if (input.checked) setInterfaceMode(input.value); });
+}
+$('basic-ai-settings').addEventListener('click', openBasicSettings);
+$('basic-action').addEventListener('click', () => {
+  if (!panelControls || $('basic-action').disabled) return;
+  switch (basicStep().action) {
+    case 'room': $('room-url').focus(); $('room-url').select(); break;
+    case 'standard': $('standard-room-button').click(); break;
+    case 'reopen': void roomCommand('open-room', { url: `https://live.bilibili.com/blanc/${panelState.room.roomId}` }); break;
+    case 'retry': void aiCommand('ai-get-state'); break;
+    case 'settings': openBasicSettings(); break;
+    case 'prepare': openBasicSettings(); void aiCommand('local-speech-prepare'); break;
+    case 'start': panelControls.startAuto(); break;
+    case 'stop': void panelControls.stop(); break;
+  }
+});
 renderAI();
 if (!hasDesktop) toolbarFeedback('桌面界面预览');
-await import('../../extension/sidepanel.js');
+const { connectDesktopControls } = await import('../../extension/sidepanel.js');
+panelControls = connectDesktopControls(next => { panelState = next; renderBasic(); });

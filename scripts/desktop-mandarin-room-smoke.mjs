@@ -6,7 +6,7 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright';
-import { selectCommittedAIMode, waitForPendingCandidate } from './desktop-smoke-helpers.mjs';
+import { selectCommittedAIMode } from './desktop-smoke-helpers.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const cache = process.argv[2];
@@ -52,7 +52,9 @@ try {
   await page.locator('#room-url').fill('12345');
   await page.locator('#open-room-button').click();
   await page.waitForFunction(() => document.querySelector('#room-detail').textContent.includes('12345'));
-  await page.locator('#open-settings').click();
+  assert.equal(await page.locator('body').getAttribute('data-interface-mode'),'basic');
+  await page.locator('#basic-action').click();
+  await page.locator('#settings-view').waitFor({state:'visible'});
   await page.waitForFunction(() => document.body.dataset.aiReady === 'true');
   await selectCommittedAIMode(page, 'api');
   await page.locator('#api-speech-mode').selectOption('api-local');
@@ -64,8 +66,8 @@ try {
   await page.locator('#save-settings').click();
   await page.waitForFunction(() => document.querySelector('#feedback').textContent.includes('设置已保存'));
   await page.locator('#close-settings').click();
-  await page.locator('input[name="mode"][value="auto"]').check();
-  await page.locator('#start-button').click();
+  assert.equal(await page.locator('#mode-picker').isVisible(),false);
+  await page.locator('#basic-action').click();
   await page.waitForFunction(() => document.querySelector('#status-label').textContent === '陪聊中');
   // Play licensed speech in the room renderer, never inject a transcript or audio IPC event.
   await app.evaluate(async ({ webContents }, danmaku) => {
@@ -85,17 +87,15 @@ try {
       source.start();
     })()`, true);
   }, incoming);
-  await waitForPendingCandidate(page, { mode: 'auto', timeout: 45000 });
-  assert.equal(await page.locator('#candidate-text').textContent(), reply);
-  await page.waitForFunction(() => document.querySelector('#sent-count').textContent.includes('1 条'), undefined, { timeout: 15000 });
-  await page.locator('#stop-button').click();
+  await page.waitForFunction(() => document.querySelector('#sent-count').textContent.includes('1 条'), undefined, { timeout: 60000 });
+  await page.locator('#basic-action').click();
   await page.waitForFunction(() => document.querySelector('#status-label').textContent === '未开始');
   const sent = await app.evaluate(({ webContents }) => webContents.getAllWebContents()
     .find(tab => tab.getURL() === 'https://live.bilibili.com/12345').executeJavaScript('window.sent'));
   assert.deepEqual(sent, [reply]);
   assert.ok(matched);
   assert.ok(requests.length > 0 && requests.every(path => path === '/v1/chat/completions'));
-  console.log('Passed: speech and new danmaku in one text request; one confirmed automatic post; no transcription API.');
+  console.log('Passed: ordinary mode setup, one-click automatic start and stop, Mandarin and danmaku in one request, and exactly one fixture delivery.');
 } catch (error) {
   if (page) console.error(await page.locator('body').innerText({timeout: 3000}).catch(() => 'renderer unavailable'));
   throw error;

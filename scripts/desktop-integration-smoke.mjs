@@ -91,6 +91,7 @@ try{
   assert.equal(await roomEval('typeof window.require'),'undefined','remote room has no Node require');
   assert.equal(await roomEval('Boolean(document.querySelector("#play"))'),true,JSON.stringify({document:await roomEval('({url:location.href,title:document.title,text:document.body.innerText.slice(0,400)})'),fixture:await application.evaluate(()=>globalThis.__desktopFixtureDiagnostics)}));
   stage='configure-providers';
+  await ui.locator('input[name="interface-mode"][value="pro"]').check();
   await ui.locator('#open-settings').click();
   await ui.waitForFunction(()=>document.body.dataset.aiReady==='true');
   await selectCommittedAIMode(ui,'api');

@@ -7,7 +7,7 @@ const require=createRequire(import.meta.url);
 let playwright;
 try{playwright=require('playwright');}catch{/* Optional browser regressions. */}
 
-async function openDesktop({reject=false,inconsistent=false}={}){
+async function openDesktop({reject=false,inconsistent=false,connected=false,openProSettings=true}={}){
   const browser=await playwright.chromium.launch({headless:true,...(process.env.LIVE_COMPANION_BROWSER?{executablePath:process.env.LIVE_COMPANION_BROWSER}:{})});
   try{
     const page=await browser.newPage();
@@ -17,16 +17,20 @@ async function openDesktop({reject=false,inconsistent=false}={}){
       const url=new URL(route.request().url()),resource=url.origin==='https://desktop.test'&&resources.get(url.pathname);
       return resource?route.fulfill(resource):route.abort('blockedbyclient');
     });
-    await page.addInitScript(({reject,inconsistent})=>{
-      let ai={mode:'chatgpt-local'};
-      window.__desktopTest={switches:0,rooms:[]};
+    await page.addInitScript(({reject,inconsistent,connected})=>{
+      let ai={mode:'chatgpt-local',chatgpt:{connected,sharing:connected,models:connected?[{id:'fixture',name:'测试模型'}]:[]},speech:{cached:true,status:'ready'}};
+      let state={status:'idle',room:null,mode:'review',sentCount:0,events:[],logs:[],pending:null};
+      let settings;
+      const fixture=window.__desktopTest={switches:0,rooms:[],actions:[]};
       window.desktopAPI={
-        onState(){},onCapture(){},captureEvent(){},
+        onState(listener){fixture.stateChanged=listener;},onCapture(){},captureEvent(){},
         onRoomStatus(listener){window.__desktopTest.roomStatus=listener;},
         async command(type,payload){
           if(type==='open-room'){
             window.__desktopTest.rooms.push({type,payload});
-            return {ok:true,roomStatus:{url:payload.url}};
+            state={...state,room:{roomId:payload.url.split('/').at(-1),title:'测试聊天直播间'}};
+            fixture.stateChanged(state);
+            return {ok:true,roomStatus:{url:payload.url,title:state.room.title,loggedIn:true,loading:false}};
           }
           if(type==='open-standard-room'){
             window.__desktopTest.rooms.push({type,payload});
@@ -34,6 +38,16 @@ async function openDesktop({reject=false,inconsistent=false}={}){
             return {ok:true,roomStatus:{url:'https://live.bilibili.com/123',standardRoomId:null}};
           }
           if(type==='ai-get-state')return {ok:true,ai};
+          if(type==='save-settings'){
+            settings=payload.settings;
+            fixture.saved=settings;
+          }
+          if(type==='start'||type==='stop'){
+            fixture.actions.push({type,mode:payload?.mode});
+            state={...state,status:type==='start'?'listening':'idle',mode:type==='start'?payload.mode:state.mode};
+            fixture.stateChanged(state);
+            return {ok:true,state};
+          }
           if(type==='ai-set-mode'){
             window.__desktopTest.switches++;
             // Hold IPC open long enough to exercise the real UI's synchronous
@@ -43,13 +57,16 @@ async function openDesktop({reject=false,inconsistent=false}={}){
             if(!inconsistent)ai={mode:payload.mode};
             return {ok:true,ai:{mode:payload.mode}};
           }
-          return {ok:true,state:{status:'idle',events:[],logs:[],pending:null}};
+          return {ok:true,state,settings};
         },
       };
-    },{reject,inconsistent});
+    },{reject,inconsistent,connected});
     await page.goto('https://desktop.test/desktop/ui/index.html');
     await page.waitForFunction(()=>document.body.dataset.ready==='true'&&document.body.dataset.aiReady==='true');
-    await page.locator('#open-settings').click();
+    if(openProSettings){
+      await page.locator('input[name="interface-mode"][value="pro"]').check();
+      await page.locator('#open-settings').click();
+    }
     return {browser,page};
   }catch(error){await browser.close();throw error;}
 }
@@ -111,5 +128,104 @@ test('desktop mode switch verifies stored mode independently of rendered success
   const {browser,page}=await openDesktop({inconsistent:true});
   try{
     await assert.rejects(selectCommittedAIMode(page,'api'),/AI mode was not committed/);
+  }finally{await browser.close();}
+});
+
+async function openTestRoom(page){
+  await page.getByLabel('B 站直播间链接或房间号').fill('12345');
+  await page.locator('#open-room-button').click();
+  await page.waitForFunction(()=>document.querySelector('#room-detail').textContent.includes('12345'));
+}
+
+test('ordinary home offers automatic start and stop without per-message controls', {skip:!playwright},async()=>{
+  const {browser,page}=await openDesktop({openProSettings:false,connected:true});
+  try{
+    assert.equal(await page.locator('body').getAttribute('data-interface-mode'),'basic');
+    for(const id of ['mode-picker','candidate-card','context-stream','open-settings']){
+      assert.equal(await page.locator('#'+id).isVisible(),false,id);
+    }
+    await page.locator('#basic-action').click();
+    assert.equal(await page.locator('#room-url').evaluate(input=>input===document.activeElement),true);
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[]);
+    await openTestRoom(page);
+    await page.locator('input[name="interface-mode"][value="pro"]').check();
+    await page.locator('input[name="mode"][value="auto"]').check();
+    await page.locator('input[name="mode"][value="review"]').check();
+    await page.locator('input[name="interface-mode"][value="basic"]').check();
+    await page.locator('#basic-action').click();
+    await page.waitForFunction(()=>document.querySelector('#status-label').textContent==='陪聊中');
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[{type:'start',mode:'auto'}]);
+    assert.match(await page.locator('#basic-action').innerText(),/停止|结束/);
+    await page.locator('#basic-action').click();
+    await page.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions.map(item=>item.type)),['start','stop']);
+    await page.locator('input[name="interface-mode"][value="pro"]').check();
+    assert.equal(await page.locator('input[name="mode"][value="review"]').isChecked(),true);
+  }finally{await browser.close();}
+});
+
+test('ordinary mode directs an unconfigured user to AI connection and keeps tuning out of setup', {skip:!playwright},async()=>{
+  const {browser,page}=await openDesktop({openProSettings:false});
+  try{
+    await openTestRoom(page);
+    await page.locator('#basic-action').click();
+    await page.locator('#settings-view').waitFor({state:'visible'});
+    assert.equal(await page.locator('#chatgpt-sign-in').isVisible(),true);
+    assert.equal(await page.locator('#room-notes').isVisible(),false);
+    assert.equal(await page.locator('#min-interval').isVisible(),false);
+    await selectCommittedAIMode(page,'api');
+    assert.equal(await page.locator('#chat-api-key').isVisible(),true);
+    assert.equal(await page.locator('#save-settings').isVisible(),true);
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[]);
+  }finally{await browser.close();}
+});
+
+test('professional controls persist across restart and a layout change never converts a review session to auto', {skip:!playwright},async()=>{
+  const {browser,page}=await openDesktop({openProSettings:false,connected:true});
+  try{
+    const pro=page.locator('input[name="interface-mode"][value="pro"]');
+    const basic=page.locator('input[name="interface-mode"][value="basic"]');
+    await pro.check();
+    await page.reload();
+    await page.waitForFunction(()=>document.body.dataset.ready==='true' && document.body.dataset.aiReady==='true');
+    assert.equal(await pro.isChecked(),true);
+    assert.equal(await page.locator('#mode-picker').isVisible(),true);
+    await page.locator('#open-settings').click();
+    assert.equal(await page.locator('#min-interval').isVisible(),true);
+    assert.equal(await page.locator('#room-notes').isVisible(),true);
+    await page.locator('#close-settings').click();
+    await openTestRoom(page);
+    await page.locator('input[name="mode"][value="review"]').check();
+    await page.locator('#start-button').click();
+    await page.waitForFunction(()=>document.querySelector('#status-label').textContent==='陪聊中');
+    await basic.check();
+    assert.match(await page.locator('#basic-status').innerText(),/确认/);
+    await pro.check();
+    assert.equal(await page.locator('input[name="mode"][value="review"]').isChecked(),true);
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[{type:'start',mode:'review'}]);
+    await basic.check();
+    await page.locator('#basic-action').click();
+    await page.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions.map(item=>item.type)),['start','stop']);
+  }finally{await browser.close();}
+});
+
+test('saving AI setup from ordinary mode preserves saved professional tuning even after invalid unsaved edits', {skip:!playwright},async()=>{
+  const {browser,page}=await openDesktop();
+  try{
+    await page.locator('#room-notes').fill('主播喜欢甜食');
+    await page.locator('#min-interval').fill('75');
+    await page.locator('#save-settings').click();
+    await page.waitForFunction(()=>window.__desktopTest.saved?.minIntervalSec===75);
+    await page.locator('#room-notes').fill('未保存的草稿');
+    await page.locator('#min-interval').fill('0');
+    await page.locator('input[name="interface-mode"][value="basic"]').check();
+    await selectCommittedAIMode(page,'api');
+    await page.locator('#chat-api-key').fill('test-only');
+    await page.locator('#save-settings').click();
+    await page.waitForFunction(()=>window.__desktopTest.saved?.chat?.apiKey==='test-only');
+    const saved=await page.evaluate(()=>window.__desktopTest.saved);
+    assert.equal(saved.roomNotes,'主播喜欢甜食');
+    assert.equal(saved.minIntervalSec,75);
   }finally{await browser.close();}
 });
