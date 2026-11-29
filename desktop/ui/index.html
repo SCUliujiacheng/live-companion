@@ -106,20 +106,26 @@
           <button id="chatgpt-sign-in" type="button" class="button primary ai-wide-button" disabled>Continue with ChatGPT</button>
           <button id="chatgpt-cancel-sign-in" type="button" class="button secondary ai-wide-button" hidden>取消登录</button>
           <p id="chatgpt-sign-in-note" class="field-help">浏览器会打开官方登录页面，请自行完成授权。使用账号可用额度，不含无限免费调用。</p>
+          <label class="field" id="chatgpt-account-field" hidden>已保存账号 <select id="chatgpt-account-select"></select></label>
+          <button id="chatgpt-reset" type="button" class="button secondary" hidden>重置本机登录</button>
           <div id="chatgpt-connected-controls" hidden>
-            <label class="field" id="chatgpt-account-field" hidden>已保存账号 <select id="chatgpt-account-select"></select></label>
             <label class="field">聊天模型 <select id="chatgpt-model" disabled><option value="">使用账号默认模型</option></select></label>
             <div class="ai-action-row"><button id="chatgpt-test" type="button" class="button secondary">测试聊天</button><button id="chatgpt-usage" type="button" class="button quiet">管理用量 ↗</button></div>
             <div class="ai-action-row ai-account-actions"><button id="chatgpt-add-account" type="button" class="button quiet">换个账号</button><button id="chatgpt-sign-out" type="button" class="button quiet">断开 ChatGPT</button></div>
           </div>
-          <div class="local-speech-card">
-            <div class="section-heading"><h3>本地声音识别</h3><span id="local-speech-status" class="subtle-tag">待准备</span></div>
-            <p id="local-speech-message" class="section-helper">首次需下载识音模型，以后直接复用。直播声音留在本机处理，不使用麦克风。</p>
-            <progress id="local-speech-progress" max="100" aria-label="本地识音模型下载进度" hidden></progress>
-            <button id="local-speech-prepare" type="button" class="button secondary ai-wide-button" disabled>下载并准备识音模型</button>
-          </div>
         </div>
-        <p id="api-route-description" class="section-helper" hidden>分别配置聊天与声音转文字，可来自不同服务。费用和数据处理规则由对应服务商决定。</p>
+        <label id="api-route-description" class="field" hidden>语音识别方式
+          <select id="api-speech-mode" disabled>
+            <option value="api">转写 API</option>
+            <option value="api-local">本机 Whisper（只需聊天 API Key）</option>
+          </select>
+        </label>
+        <div id="local-speech-card" class="local-speech-card">
+          <div class="section-heading"><h3>本地声音识别</h3><span id="local-speech-status" class="subtle-tag">待准备</span></div>
+          <p id="local-speech-message" class="section-helper">首次需下载识音模型，以后直接复用。直播声音留在本机处理，不使用麦克风。</p>
+          <progress id="local-speech-progress" max="100" aria-label="本地识音模型下载进度" hidden></progress>
+          <button id="local-speech-prepare" type="button" class="button secondary ai-wide-button" disabled>下载并准备识音模型</button>
+        </div>
       </section>
       <form id="settings-form" autocomplete="off">
         <section class="settings-card" data-api-only hidden aria-labelledby="chat-config-heading">
@@ -132,7 +138,7 @@
           <p id="chat-test-result" class="test-result" role="status" hidden></p>
         </section>
 
-        <section class="settings-card" data-api-only hidden aria-labelledby="transcription-config-heading">
+        <section class="settings-card" data-api-only data-cloud-speech hidden aria-labelledby="transcription-config-heading">
           <div class="section-heading"><h3 id="transcription-config-heading">声音转文字</h3><span class="subtle-tag">可独立配置</span></div>
           <p class="section-helper">听懂主播需要独立的转写模型，纯聊天服务可能不支持。只捕获直播声音，不使用麦克风。</p>
           <button id="copy-chat-service" type="button" class="button secondary copy-provider-button" disabled>使用聊天服务的地址和 Key</button>

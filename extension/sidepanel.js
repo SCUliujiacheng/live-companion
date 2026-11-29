@@ -14,6 +14,7 @@ let logSignature = '';
 let lastStateError = '';
 const formBaseUrls = {};
 const usesAccountAI = () => isDesktop && document.body.dataset.aiMode === 'chatgpt-local';
+const usesLocalSpeech = () => usesAccountAI() || (isDesktop && document.body.dataset.aiMode === 'api-local');
 
 function announce(message, kind = 'success') {
   $('feedback').textContent = message;
@@ -73,7 +74,8 @@ function collectSettings() {
     rememberKeys: $('remember-keys').checked,
   };
   for (const kind of ['chat', 'transcription']) {
-    settings[kind] = usesAccountAI() ? { ...savedSettings[kind] } : {
+    const preserveProvider = usesAccountAI() || (kind === 'transcription' && usesLocalSpeech());
+    settings[kind] = preserveProvider ? { ...savedSettings[kind] } : {
       baseUrl: cleanBase($(`${kind}-base-url`).value),
       apiKey: $(`${kind}-api-key`).value.trim(), model: $(`${kind}-model`).value.trim(),
     };
@@ -185,9 +187,11 @@ function renderControls() {
   const active = ['starting', 'listening', 'paused'].includes(state.status);
   const disabled = !hasRuntime || !settingsLoaded || actionBusy;
   const accountAI = usesAccountAI();
-  for (const section of document.querySelectorAll('[data-api-only]')) section.hidden = accountAI;
+  for (const section of document.querySelectorAll('[data-api-only]')) {
+    section.hidden = accountAI || (section.hasAttribute('data-cloud-speech') && usesLocalSpeech());
+  }
   for (const input of document.querySelectorAll('#settings-form input, #settings-form select, #settings-form textarea, #settings-form .reveal-key')) {
-    input.disabled = !settingsLoaded || settingsBusy || (accountAI && Boolean(input.closest('[data-api-only]')));
+    input.disabled = !settingsLoaded || settingsBusy || Boolean(input.closest('[data-api-only][hidden]'));
   }
   $('start-button').hidden = active;
   $('pause-button').hidden = !active;
@@ -202,9 +206,9 @@ function renderControls() {
   $('send-now-button').disabled = disabled || !state.pending || state.status !== 'listening' || state.singing;
   $('save-settings').disabled = !hasRuntime || !settingsLoaded || settingsBusy;
   $('test-chat').disabled = !hasRuntime || !settingsLoaded || settingsBusy || accountAI;
-  $('test-transcription').disabled = !hasRuntime || !settingsLoaded || settingsBusy || accountAI;
+  $('test-transcription').disabled = !hasRuntime || !settingsLoaded || settingsBusy || usesLocalSpeech();
   $('clear-data').disabled = !hasRuntime || !settingsLoaded || settingsBusy || actionBusy;
-  if ($('copy-chat-service')) $('copy-chat-service').disabled = !settingsLoaded || settingsBusy || accountAI;
+  if ($('copy-chat-service')) $('copy-chat-service').disabled = !settingsLoaded || settingsBusy || usesLocalSpeech();
   $('save-settings').textContent = !settingsLoaded ? '正在读取设置…' : settingsBusy ? '正在保存 / 检查…' : '保存设置';
 }
 
@@ -351,9 +355,9 @@ $('test-chat').addEventListener('click', () => { void saveFromGesture('chat'); }
 $('test-transcription').addEventListener('click', () => { void saveFromGesture('transcription'); });
 $('clear-data').addEventListener('click', () => { void clearLocalData(); });
 $('start-button').addEventListener('click', () => {
-  if (!usesAccountAI() && (!savedSettings.chat.apiKey || !savedSettings.transcription.apiKey)) {
+  if ((!usesAccountAI() && !savedSettings.chat.apiKey) || (!usesLocalSpeech() && !savedSettings.transcription.apiKey)) {
     showSettings(true);
-    announce('先填写聊天和转写服务的 API Key 并保存，就可以开始陪聊。', 'error');
+    announce(usesLocalSpeech() ? '请填写并保存聊天 API Key。' : '先填写聊天和转写服务的 API Key 并保存，就可以开始陪聊。', 'error');
     return;
   }
   announce('');

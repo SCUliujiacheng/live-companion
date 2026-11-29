@@ -15,7 +15,7 @@ export function createAIRouter({directory,encryption,openExternal,onChange=()=>{
   const chatgpt=providedChatGPT||createChatGPTClient({directory:join(directory,'chatgpt'),encryption,openExternal,onChange:accountChanged});
   const speech=providedSpeech||createLocalSpeech({directory:join(directory,'speech'),onChange:notify});
   const ready=readFile(file,'utf8').then(raw=>{
-    const saved=JSON.parse(raw);config={mode:saved.mode==='api'?'api':'chatgpt-local',chatgptModel:typeof saved.chatgptModel==='string'?saved.chatgptModel.slice(0,200):''};
+    const saved=JSON.parse(raw);config={mode:['api','api-local'].includes(saved.mode)?saved.mode:'chatgpt-local',chatgptModel:typeof saved.chatgptModel==='string'?saved.chatgptModel.slice(0,200):''};
   }).catch(()=>{});
   function accountChanged(state){
     notify();
@@ -67,17 +67,19 @@ export function createAIRouter({directory,encryption,openExternal,onChange=()=>{
   }
   async function ensureReady(settings){
     await ready;if(saving&&!modelOperation)throw new Error('请等待 AI 接入设置保存完成');
-    if(config.mode==='api'){
-      if(!settings.chat.apiKey||!settings.transcription.apiKey)throw new Error('请填写聊天和语音转写 API Key');
-    }else{
-      await model();const local=await speech.getState();
-      if(local.status==='downloading'||local.status==='loading')throw new Error('本地语音模型正在准备，请稍候');
-      if(!local.cached&&local.status!=='ready')throw new Error('请先在 AI 设置中下载并准备本地语音识别模型');
+    if (config.mode === 'chatgpt-local') await model();
+    else if (!settings.chat.apiKey) throw new Error('请填写聊天 API Key');
+    if (config.mode === 'api') {
+      if (!settings.transcription.apiKey) throw new Error('请填写语音转写 API Key');
+      return;
     }
+    const local = await speech.getState();
+    if (local.status === 'downloading' || local.status === 'loading') throw new Error('本地语音模型正在准备，请稍候');
+    if (!local.cached && local.status !== 'ready') throw new Error('请先在 AI 设置中下载并准备本地语音识别模型');
   }
   async function generate(settings,events,options={}){
     await ready;
-    if(config.mode==='api')return generateReply(settings,events,options);
+    if(config.mode!=='chatgpt-local')return generateReply(settings,events,options);
     const normalized=normalizeSettings(settings);
     const context=(Array.isArray(events)?events:[]).slice(-80).map(event=>({
       kind:['speech','chat','self'].includes(event.kind)?event.kind:'chat',
@@ -98,7 +100,7 @@ export function createAIRouter({directory,encryption,openExternal,onChange=()=>{
     switch(type){
       case 'ai-get-state':return {ok:true,ai:await getState()};
       case 'ai-set-mode':
-        if(!['chatgpt-local','api'].includes(payload.mode))throw new Error('请选择登录账号或填写 API');
+        if(!['chatgpt-local','api','api-local'].includes(payload.mode))throw new Error('请选择登录账号或填写 API');
         await save({mode:payload.mode});break;
       case 'chatgpt-sign-in':
         await chatgpt.signIn({addAccount:payload.addAccount===true,enableSharing:payload.enableSharing===true});

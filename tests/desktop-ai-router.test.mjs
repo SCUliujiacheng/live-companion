@@ -179,3 +179,33 @@ for(const cached of [false,true])test(`concurrent first readiness checks share d
   assert.equal((await f.router.getState()).chatgptModel,'test-fast-mini');
   assert.equal(JSON.parse(await readFile(join(f.directory,'ai-settings.json'),'utf8')).chatgptModel,'test-fast-mini');
 });
+
+test('a saved chat API can use local voice without a transcription key or ChatGPT account', async t => {
+  const f = await fixture(t);
+  f.state.connected = false;
+  const settings = normalizeSettings({ chat: { baseUrl: 'https://chat.example/v1', apiKey: 'test-only', model: 'test-model' } });
+  await f.router.command('ai-set-mode', { mode: 'api-local' });
+  const restored = createAIRouter({ directory: f.directory, chatgpt: f.chatgpt, speech: f.speech });
+  t.after(() => restored.close());
+  assert.equal((await restored.getState()).mode, 'api-local');
+  await assert.rejects(restored.ensureReady(normalizeSettings({})), /聊天 API Key/);
+  f.speechState.status = 'idle';
+  f.speechState.cached = false;
+  await assert.rejects(restored.ensureReady(settings), /准备本地语音/);
+  f.speechState.cached = true;
+  await restored.ensureReady(settings);
+
+  const urls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    urls.push(String(url));
+    assert.equal(init.headers.Authorization, 'Bearer test-only');
+    assert.match(init.body, /本地转写/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ action: 'wait', text: '', confidence: 1, scene: 'chat', respondsToSelf: false }) } }] });
+  });
+  const blob = new Blob(['wave'], { type: 'audio/wav' });
+  const heard = await restored.transcribe(settings, blob);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].blob, blob);
+  await restored.generate(settings, [{ kind: 'speech', text: heard }]);
+  assert.deepEqual(urls, ['https://chat.example/v1/chat/completions']);
+});

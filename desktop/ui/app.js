@@ -38,15 +38,19 @@ function renderAI(next) {
   }
   const account = aiState.chatgpt;
   const speech = aiState.speech;
-  const api = aiState.mode === 'api';
+  const api = aiState.mode !== 'chatgpt-local';
+  const cloudSpeech = aiState.mode === 'api';
   const blocked = !hasDesktop || !aiLoaded || sessionActive || Boolean(aiBusy);
   const signingIn = Boolean(account.signingIn || aiBusy === 'chatgpt-sign-in');
-  document.body.dataset.aiMode = api ? 'api' : 'chatgpt-local';
+  document.body.dataset.aiMode = aiState.mode;
   document.body.dataset.aiReady = String(aiLoaded);
   $('ai-mode-picker').disabled = blocked || signingIn;
   document.querySelector(`input[name="ai-mode"][value="${api ? 'api' : 'chatgpt-local'}"]`).checked = true;
   $('chatgpt-connection').hidden = api;
   $('api-route-description').hidden = !api;
+  $('api-speech-mode').disabled = blocked || signingIn;
+  if (api) $('api-speech-mode').value = aiState.mode;
+  $('local-speech-card').hidden = cloudSpeech;
   $('ai-route-note').textContent = sessionActive ? '当前正在陪聊，请先结束，再切换 AI 或账号。' : '账号连接和模型选择即时保存；切换前请先结束陪聊。';
   $('chatgpt-status').textContent = !aiLoaded ? '正在读取连接…' : signingIn ? '等待你在浏览器完成登录' : account.connected && account.sharing ? '已连接，可使用模型' : account.connected ? '已登录，待授权用量' : '尚未连接 ChatGPT';
   $('chatgpt-status-dot').dataset.ready = String(Boolean(account.connected && account.sharing));
@@ -54,7 +58,9 @@ function renderAI(next) {
   $('chatgpt-account').textContent = account.error || label || (account.connected ? '使用当前 ChatGPT 账号' : '在官方页面登录，无需填写 API Key。');
   $('chatgpt-sign-in').hidden = signingIn || Boolean(account.connected && account.sharing);
   $('chatgpt-sign-in').textContent = account.connected ? '授权 ChatGPT 用量' : 'Continue with ChatGPT';
-  $('chatgpt-sign-in').disabled = blocked;
+  $('chatgpt-sign-in').disabled = blocked || account.needsReset === true;
+  $('chatgpt-reset').hidden = !account.needsReset;
+  $('chatgpt-reset').disabled = blocked || signingIn;
   $('chatgpt-cancel-sign-in').hidden = !signingIn;
   $('chatgpt-cancel-sign-in').disabled = !hasDesktop || aiBusy === 'chatgpt-cancel-sign-in';
   $('chatgpt-sign-in-note').textContent = signingIn ? '请在已打开的官方页面选择账号并授权。完成后此处会自动更新，也可取消。' : '登录与授权在官方页面完成。聊天使用账号可用额度，测试也会消耗用量。';
@@ -80,9 +86,9 @@ function renderAI(next) {
   $('local-speech-prepare').hidden = speech.status === 'ready';
   $('local-speech-prepare').disabled = blocked || preparing;
   $('local-speech-prepare').textContent = preparing ? '正在准备，请稍候…' : speech.status === 'error' ? '重试准备识音模型' : speech.cached ? '加载识音模型' : '下载并准备识音模型';
-  $('ai-summary-title').textContent = api ? 'API 聊天 + 云端转写' : 'ChatGPT + 本地识音';
-  $('ai-summary-detail').textContent = !aiLoaded ? '正在读取 AI 连接…' : api ? '查看聊天与转写配置' : !account.connected ? '连接账号，无需 API Key' : !account.sharing ? '登录完成，继续授权模型用量' : speech.status !== 'ready' ? 'ChatGPT 已连接 · 还需准备识音' : '已准备好 · 点击管理连接';
-  $('ai-privacy-note').textContent = api ? '音频片段和最近弹幕将发送给你填写的 AI 服务。' : '声音在本机转成文字；转写和最近弹幕发送给 ChatGPT。';
+  $('ai-summary-title').textContent = api ? (cloudSpeech ? 'API 聊天 + 云端转写' : 'API 聊天 + 本地识音') : 'ChatGPT + 本地识音';
+  $('ai-summary-detail').textContent = !aiLoaded ? '正在读取 AI 连接…' : api ? (cloudSpeech ? '查看聊天与转写配置' : '配置聊天服务和本地识音模型') : !account.connected ? '连接账号，无需 API Key' : !account.sharing ? '登录完成，继续授权模型用量' : speech.status !== 'ready' ? 'ChatGPT 已连接 · 还需准备识音' : '已准备好 · 点击管理连接';
+  $('ai-privacy-note').textContent = cloudSpeech ? '音频片段会发送给转写 API。转写和最近弹幕会发送给聊天 API。' : `声音在本机转成文字。转写和最近弹幕会发送给${api ? '聊天 API' : ' ChatGPT'}。`;
   window.dispatchEvent(new Event('desktop-ai-state'));
 }
 
@@ -280,10 +286,14 @@ $('logout-room-button').addEventListener('click', () => {
 });
 $('return-to-chat').addEventListener('click', () => { $('close-settings').click(); });
 $('ai-summary').addEventListener('click', () => { $('open-settings').click(); });
-for (const radio of document.querySelectorAll('input[name="ai-mode"]')) radio.addEventListener('change', () => { if (radio.checked) void aiCommand('ai-set-mode', { mode: radio.value }); });
+for (const radio of document.querySelectorAll('input[name="ai-mode"]')) radio.addEventListener('change', () => { if (radio.checked) void aiCommand('ai-set-mode', { mode: radio.value === 'api' ? $('api-speech-mode').value : radio.value }); });
+$('api-speech-mode').addEventListener('change', event => { void aiCommand('ai-set-mode', { mode: event.target.value }); });
 $('chatgpt-sign-in').addEventListener('click', () => { void aiCommand('chatgpt-sign-in', aiState.chatgpt.connected ? { enableSharing: true } : {}); });
 $('chatgpt-add-account').addEventListener('click', () => { void aiCommand('chatgpt-sign-in', { addAccount: true }); });
 $('chatgpt-cancel-sign-in').addEventListener('click', () => { void aiCommand('chatgpt-cancel-sign-in'); });
+$('chatgpt-reset').addEventListener('click', () => {
+  if (window.confirm('重置本机 ChatGPT 登录？将备份无法读取的登录文件，之后需要重新授权。')) void aiCommand('chatgpt-sign-out');
+});
 $('chatgpt-sign-out').addEventListener('click', () => {
   if (window.confirm('断开当前 ChatGPT 账号？\n\n这会清除本机保存的当前账号凭据，并尝试撤销授权。其他已保存账号、B 站登录和本地识音模型不会删除。')) void aiCommand('chatgpt-sign-out');
 });
