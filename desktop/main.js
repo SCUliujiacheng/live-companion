@@ -34,15 +34,37 @@ else {
 function isUI(event){return event.sender===win?.webContents&&event.senderFrame===win.webContents.mainFrame&&event.senderFrame?.url===UI_URL;}
 function isRoom(event){return event.sender===liveView?.webContents&&event.senderFrame===liveView.webContents.mainFrame&&Boolean(roomInfo(event.senderFrame?.url));}
 function roomInfo(url){
-  try{const parsed=new URL(url),match=/^\/([1-9]\d*)\/?$/.exec(parsed.pathname);
-    return parsed.protocol==='https:'&&parsed.hostname==='live.bilibili.com'&&match?{roomId:match[1],title:liveView?.webContents.getTitle()||`直播间 ${match[1]}`}:null;
+  try{const parsed=new URL(url),match=/^\/(?:blanc\/)?([1-9]\d*)\/?$/.exec(parsed.pathname);
+    return parsed.origin==='https://live.bilibili.com'&&!parsed.username&&!parsed.password&&match?{roomId:match[1],title:liveView?.webContents.getTitle()||`直播间 ${match[1]}`}:null;
   }catch{return null;}
 }
 function roomURL(value){
   const input=String(value||'').trim();
   const url=/^[1-9]\d*$/.test(input)?`https://live.bilibili.com/${input}`:input;
   const room=roomInfo(url);if(!room)throw new Error('请填写 B站直播间链接或数字房间号');
-  return `https://live.bilibili.com/${room.roomId}`;
+  return 'https://live.bilibili.com'+new URL(url).pathname.replace(/\/$/,'');
+}
+// Read committed direct-child URLs from Electron. No child frame receives IPC,
+// and the user explicitly chooses the displayed destination before navigation.
+function embeddedStandardId(){
+  const contents=liveView?.webContents;
+  if(!contents||contents.isDestroyed()||!roomInfo(contents.getURL()))return null;
+  if(new URL(contents.getURL()).pathname.startsWith('/blanc/'))return null;
+  const ids=new Set();
+  for(const frame of contents.mainFrame.frames||[]){
+    try{
+      if(frame.detached||frame.origin!=='https://live.bilibili.com')continue;
+      const url=new URL(frame.url);
+      if(url.origin!=='https://live.bilibili.com'||url.username||url.password)continue;
+      const match=/^\/blanc\/([1-9]\d*)\/?$/.exec(url.pathname);
+      if(match)ids.add(match[1]);
+    }catch{/* An iframe can detach or change documents during navigation. */}
+  }
+  return ids.size===1?[...ids][0]:null;
+}
+function updateStandardLink(){
+  const standardRoomId=embeddedStandardId();
+  if(standardRoomId!==(roomState.standardRoomId||null))status({standardRoomId});
 }
 function bilibiliURL(value){try{const url=new URL(value);return url.protocol==='https:'&&(url.hostname==='bilibili.com'||url.hostname.endsWith('.bilibili.com'));}catch{return false;}}
 function sendUI(channel,payload){if(win&&!win.isDestroyed())win.webContents.send(channel,payload);}
@@ -67,6 +89,7 @@ function roomCommand(type,payload={}){
     // Read the actual document immediately before dispatch, independently of
     // asynchronously reconciled room state. The page also binds the session.
     if(!room||room.roomId!==payload.roomId||controller?.room?.roomId!==room.roomId||controller?.sessionId!==payload.sessionId)return Promise.resolve({ok:false,error:'直播间或监听会话已改变'});
+    if(embeddedStandardId())return Promise.resolve({ok:false,error:'赛事页内嵌了直播间，请先点击「打开标准直播页」。'});
     if(type==='send'&&(controller.state.status!=='listening'||controller.state.singing))return Promise.resolve({ok:false,error:'发送已暂停或取消'});
   }else return Promise.resolve({ok:false,error:'不支持的直播间命令'});
   return rpc(roomPending,contents,'room-command',{type,payload});
@@ -96,7 +119,7 @@ function emit(state){
 function layout(){if(win&&liveView){const [width,height]=win.getContentSize();liveView.setBounds({x:0,y:72,width:Math.max(1,width-420),height:Math.max(1,height-72)});}}
 async function openRoom(value){
   const url=roomURL(value);await controller.setRoom(null);
-  status({url,loading:true,error:'',loggedIn:null});
+  status({url,loading:true,error:'',loggedIn:null,standardRoomId:null});
   try{await liveView.webContents.loadURL(url);return {ok:true};}
   catch{status({loading:false,error:'直播网页加载失败，请检查网络后刷新'});return {ok:false,error:'直播网页加载失败，请检查网络后刷新'};}
 }
@@ -104,6 +127,7 @@ async function reconcileRoom(){
   const url=liveView.webContents.getURL(),room=roomInfo(url);
   await controller.setRoom(room);
   status({url,title:liveView.webContents.getTitle(),loading:false});
+  updateStandardLink();
 }
 async function boot(){
   protocol.handle('companion',request=>{
@@ -140,6 +164,11 @@ async function boot(){
         return await aiRouter.command(type,payload);
       }
       if(type==='open-room')return openRoom(payload.url);
+      if(type==='open-standard-room'){
+        const id=embeddedStandardId();
+        if(!id||id!==payload.roomId){updateStandardLink();return {ok:false,error:'标准直播页已改变，请重新选择当前显示的房间。'};}
+        return openRoom('https://live.bilibili.com/blanc/'+id);
+      }
       if(type==='reload-room'){await controller.setRoom(null);liveView.webContents.reload();return {ok:true};}
       if(type==='logout-room'){await controller.setRoom(null);await roomSession.clearStorageData();await liveView.webContents.loadURL('https://www.bilibili.com/');status({loggedIn:false});return {ok:true};}
       if(type==='get-state')status(roomState);
@@ -169,7 +198,9 @@ async function boot(){
   liveView.webContents.on('will-navigate',(event,url)=>{if(!bilibiliURL(url))event.preventDefault();});
   liveView.webContents.on('will-redirect',(event,url)=>{if(!bilibiliURL(url))event.preventDefault();});
   liveView.webContents.setWindowOpenHandler(({url})=>{if(bilibiliURL(url))void controller.setRoom(null).then(()=>liveView.webContents.loadURL(url)).catch(()=>{});return {action:'deny'};});
-  liveView.webContents.on('did-start-navigation',(_event,_url,_inPlace,isMainFrame)=>{if(isMainFrame){status({loading:true,error:''});void controller.setRoom(null);}});
+  liveView.webContents.on('did-start-navigation',(_event,_url,_inPlace,isMainFrame)=>{if(isMainFrame){status({loading:true,error:'',standardRoomId:null});void controller.setRoom(null);}});
+  liveView.webContents.on('did-frame-navigate',updateStandardLink);
+  liveView.webContents.on('did-frame-finish-load',updateStandardLink);
   liveView.webContents.on('did-finish-load',()=>void reconcileRoom().catch(()=>{}));
   liveView.webContents.on('did-navigate-in-page',()=>void reconcileRoom().catch(()=>{}));
   liveView.webContents.on('did-fail-load',(_event,code,_description,_url,isMainFrame)=>{if(isMainFrame&&code!==-3)status({loading:false,error:'直播网页加载失败，请检查网络后刷新'});});

@@ -19,10 +19,20 @@ async function openDesktop({reject=false,inconsistent=false}={}){
     });
     await page.addInitScript(({reject,inconsistent})=>{
       let ai={mode:'chatgpt-local'};
-      window.__desktopTest={switches:0};
+      window.__desktopTest={switches:0,rooms:[]};
       window.desktopAPI={
         onState(){},onCapture(){},captureEvent(){},
+        onRoomStatus(listener){window.__desktopTest.roomStatus=listener;},
         async command(type,payload){
+          if(type==='open-room'){
+            window.__desktopTest.rooms.push({type,payload});
+            return {ok:true,roomStatus:{url:payload.url}};
+          }
+          if(type==='open-standard-room'){
+            window.__desktopTest.rooms.push({type,payload});
+            await new Promise(resolve=>{window.__desktopTest.finishStandardRoom=resolve;});
+            return {ok:true,roomStatus:{url:'https://live.bilibili.com/123',standardRoomId:null}};
+          }
           if(type==='ai-get-state')return {ok:true,ai};
           if(type==='ai-set-mode'){
             window.__desktopTest.switches++;
@@ -51,6 +61,40 @@ test('desktop mode switch waits for asynchronous committed radio state', {skip:!
     assert.equal(await page.locator('input[name="ai-mode"][value="api"]').isChecked(),true);
     assert.equal(await page.evaluate(()=>window.__desktopTest.switches),1);
     assert.equal(await page.locator('#chat-base-url').isVisible(),true);
+  }finally{await browser.close();}
+});
+
+test('a public blanc URL opens directly and the standard-room action follows the current room status', {skip:!playwright},async()=>{
+  const {browser,page}=await openDesktop();
+  try{
+    const standard=page.locator('#standard-room-button');
+    assert.equal(await standard.isVisible(),false);
+    await page.locator('#room-url').fill('https://live.bilibili.com/blanc/123/?share_source=copy');
+    await page.locator('#room-url').press('Enter');
+    await page.waitForFunction(()=>window.__desktopTest.rooms.length===1);
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.rooms[0]),{
+      type:'open-room',payload:{url:'https://live.bilibili.com/blanc/123'},
+    });
+    // An extracted id belongs only to the page on which it was observed.
+    await page.evaluate(()=>window.__desktopTest.roomStatus({standardRoomId:'789'}));
+    assert.equal(await standard.textContent(),'打开标准直播页 · 789');
+    await page.evaluate(()=>window.__desktopTest.roomStatus({url:'https://live.bilibili.com/456'}));
+    assert.equal(await standard.isVisible(),false);
+    await page.evaluate(()=>window.__desktopTest.roomStatus({standardRoomId:'123evil'}));
+    assert.equal(await standard.isVisible(),false);
+    await page.evaluate(()=>{
+      window.__desktopTest.roomStatus({standardRoomId:'789',loading:true});
+      window.__desktopTest.roomStatus({loading:false});
+    });
+    assert.equal(await standard.isVisible(),false);
+    await page.evaluate(()=>window.__desktopTest.roomStatus({standardRoomId:'123',loading:false}));
+    await standard.click();
+    assert.equal(await standard.isDisabled(),true);
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.rooms[1]),{
+      type:'open-standard-room',payload:{roomId:'123'},
+    });
+    await page.evaluate(()=>window.__desktopTest.finishStandardRoom());
+    await standard.waitFor({state:'hidden'});
   }finally{await browser.close();}
 });
 

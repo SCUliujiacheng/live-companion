@@ -126,6 +126,11 @@ function toolbarFeedback(text, status = '') {
 }
 
 function updateToolbarControls() {
+  const standard = $('standard-room-button');
+  const roomId = validStandardRoomId();
+  standard.hidden = !roomId;
+  standard.disabled = !hasDesktop || toolbarBusy || !roomId;
+  standard.textContent = roomId ? `打开标准直播页 · ${roomId}` : '打开标准直播页';
   $('open-room-button').disabled = !hasDesktop || toolbarBusy;
   $('reload-room-button').disabled = !hasDesktop || toolbarBusy;
   $('logout-room-button').disabled = !hasDesktop || toolbarBusy;
@@ -133,9 +138,18 @@ function updateToolbarControls() {
   $('open-room-button').textContent = toolbarBusy ? '正在打开…' : '打开直播间 ↗';
 }
 
+function validStandardRoomId() {
+  const id = roomStatus.standardRoomId;
+  if (roomStatus.loading || !(typeof id === 'string' || Number.isSafeInteger(id))) return '';
+  return /^[1-9]\d*$/.test(id) ? String(id) : '';
+}
+
 function updateRoomStatus(update = {}) {
   if (!update || typeof update !== 'object') return;
+  if (update.url && update.url !== roomStatus.url) roomStatus.standardRoomId = '';
   roomStatus = { ...roomStatus, ...update };
+  if (roomStatus.loading) roomStatus.standardRoomId = '';
+  updateToolbarControls();
   if (update.url && document.activeElement !== $('room-url')) $('room-url').value = update.url;
   const notice = $('desktop-login-notice');
   notice.hidden = roomStatus.loggedIn === true && !roomStatus.error;
@@ -154,7 +168,7 @@ function normalizeRoomUrl(value) {
   if (/^[1-9]\d*$/.test(text)) return `https://live.bilibili.com/${text}`;
   let url;
   try { url = new URL(text); } catch { throw new Error('请填写 B 站直播间链接，或直接输入房间号。'); }
-  if (url.protocol !== 'https:' || url.hostname !== 'live.bilibili.com' || !/^\/[1-9]\d*\/?$/.test(url.pathname) || url.username || url.password || url.port) {
+  if (url.protocol !== 'https:' || url.hostname !== 'live.bilibili.com' || !/^\/(?:blanc\/)?[1-9]\d*\/?$/.test(url.pathname) || url.username || url.password || url.port) {
     throw new Error('请使用 https://live.bilibili.com/房间号 格式的直播间链接。');
   }
   return `https://live.bilibili.com${url.pathname.replace(/\/$/, '')}`;
@@ -281,6 +295,10 @@ $('room-form').addEventListener('submit', event => {
   catch (error) { updateRoomStatus({ error: error.message, loading: false }); $('room-url').focus(); }
 });
 $('reload-room-button').addEventListener('click', () => { void roomCommand('reload-room'); });
+$('standard-room-button').addEventListener('click', () => {
+  const roomId = validStandardRoomId();
+  if (roomId) void roomCommand('open-standard-room', { roomId });
+});
 $('logout-room-button').addEventListener('click', () => {
   if (!hasDesktop || toolbarBusy) return;
   if (window.confirm('退出 B 站登录？\n\n这会停止陪聊并清除应用内的 B 站登录状态。API 设置和密钥不会被删除。')) void roomCommand('logout-room');

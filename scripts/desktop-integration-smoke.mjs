@@ -43,7 +43,10 @@ async function captureScreenshot(name){
   const screenshot=await application.evaluate(async({BrowserWindow})=>{
     const window=BrowserWindow.getAllWindows()[0];
     if(!window)return null;
-    const image=await window.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
+    window.setOpacity(0);
+    window.setSkipTaskbar(true);
+    window.showInactive();
+    const image=await window.webContents.capturePage(undefined,{stayAwake:true});
     return image.toPNG().toString('base64');
   });
   if(screenshot)await writeFile(join(output,name),Buffer.from(screenshot,'base64'));
@@ -57,6 +60,10 @@ try{
   ui.on('pageerror',error=>errors.push(error.message));
   await ui.evaluate(()=>{
     window.__smokeStates=[];
+    window.__standardRooms=[];
+    window.desktopAPI.onRoomStatus(status=>{
+      if(status.standardRoomId)window.__standardRooms.push(String(status.standardRoomId));
+    });
     let previous='';
     window.desktopAPI.onState(state=>{
       const summary={status:state.status,mode:state.mode,pending:state.pending,sentCount:state.sentCount,activity:state.activity,error:state.error,logs:state.logs};
@@ -65,11 +72,18 @@ try{
       if(window.__smokeStates.length>100)window.__smokeStates.shift();
     });
   });
-  stage='open-room';
-  await ui.locator('#room-url').fill('12345');await ui.locator('#open-room-button').click();
+  stage='open-event-and-standard-room';
+  await ui.locator('#room-url').fill('34');await ui.locator('#open-room-button').click();
+  await ui.waitForFunction(()=>window.__standardRooms.includes('12345'));
+  const before=await application.evaluate(({webContents})=>{
+    const view=webContents.getAllWebContents().find(wc=>wc.getURL()==='https://live.bilibili.com/34');
+    return view?.mainFrame.frames.map(frame=>frame.url);
+  });
+  assert.ok(before?.includes('https://live.bilibili.com/blanc/12345'),'the event page embeds the expected same-origin standard frame');
+  await ui.locator('#standard-room-button').click();
   await ui.waitForFunction(()=>document.querySelector('#room-detail').textContent.includes('12345'));
-  const roomId=await application.evaluate(({webContents})=>webContents.getAllWebContents().find(page=>page.getURL()==='https://live.bilibili.com/12345')?.id);
-  assert.ok(roomId,'embedded room exists');
+  const roomId=await application.evaluate(({webContents})=>webContents.getAllWebContents().find(page=>page.getURL()==='https://live.bilibili.com/blanc/12345')?.id);
+  assert.ok(roomId,'the standard page is now the top-level room');
   roomEval=source=>application.evaluate(({webContents},{id,source})=>webContents.fromId(id).executeJavaScript(source,true),{id:roomId,source});
   assert.equal(await roomEval('typeof window.desktopAPI'),'undefined','remote room cannot access privileged API');
   assert.equal(await roomEval('typeof window.require'),'undefined','remote room has no Node require');
@@ -117,9 +131,22 @@ try{
   await new Promise(resolve=>setTimeout(resolve,6500));
   assert.equal(await roomEval('sent.length'),2,'pausing a pending automatic reply prevents late posts');
   await ui.locator('#stop-button').click();
+  await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  stage='change-room-pending-automatic';
+  await ui.locator('#start-button').click();
+  await waitForPendingCandidate(ui,{mode:'auto'});
+  const countBefore=await roomEval('Number(sessionStorage.fixtureSendCount)');
+  assert.equal(countBefore,2);
+  await ui.locator('#room-url').fill('67890');await ui.locator('#open-room-button').click();
+  await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始' &&
+    document.querySelector('#room-detail').textContent.includes('67890'));
+  await new Promise(resolve=>setTimeout(resolve,6500));
+  assert.equal(await roomEval('location.pathname'),'/67890');
+  assert.deepEqual(await roomEval('sent'),[],'previous candidate was not sent to the new room');
+  assert.equal(await roomEval('Number(sessionStorage.fixtureSendCount)'),countBefore,'room change cancelled the pending send');
   assert.deepEqual(errors,[]);
   await captureScreenshot('desktop-integration.png');
-  const results={ok:true,checks:['desktop bootstrap','remote isolation','API settings and provider switching','local chat and transcription tests','real tab audio to WAV to HTTP','one model request with streamer speech and new viewer danmaku','model candidate','manual send and echo','automatic countdown and single send','pause pending reply without late post','stop'],requests};
+  const results={ok:true,checks:['desktop bootstrap','event iframe discovery and standard room navigation','remote isolation','API settings and provider switching','local chat and transcription tests','real tab audio to WAV to HTTP','one model request with streamer speech and new viewer danmaku','model candidate','manual send and echo','automatic countdown and single send','pause pending reply without late post','room change cancels pending reply in both rooms','stop'],requests};
   await writeFile(join(root,'output/playwright/desktop-integration.json'),JSON.stringify(results,null,2));
   console.log(JSON.stringify(results,null,2));
 }catch(error){

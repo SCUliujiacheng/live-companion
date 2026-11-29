@@ -19,10 +19,19 @@ app.whenReady().then(()=>{
   target.setUserAgent('LiveCompanionIntegrationFixture/1.0');
   target.protocol.handle('https',request=>{
     globalThis.__desktopFixtureDiagnostics.push({type:'request',url:request.url});
+    const url=new URL(request.url);
+    if(url.origin==='https://live.bilibili.com' && url.pathname==='/34'){
+      // Event pages put the usable room inside a same-origin child frame.
+      return new Response('<!doctype html><meta charset="utf-8"><title>赛事直播</title><iframe src="/blanc/12345"></iframe>',{headers:{'Content-Type':'text/html; charset=utf-8'}});
+    }
     if(request.url==='https://live.bilibili.com/fixture/chinese-speech.wav'){
       return new Response(readFileSync(join(root,'tests/fixtures/chinese-speech.wav')), {headers:{'Content-Type':'audio/wav'}});
     }
-    return new Response(readFileSync(join(__dirname,'room.html')),{headers:{'Content-Type':'text/html; charset=utf-8'}});
+    const html=readFileSync(join(__dirname,'room.html'),'utf8');
+    // The shared counter survives navigation and catches a click in either
+    // document while a pending reply's countdown is being cancelled.
+    const ledger='<script>document.querySelector(".send-btn").addEventListener("click",()=>{sessionStorage.fixtureSendCount=String(Number(sessionStorage.fixtureSendCount||0)+1);});</script>';
+    return new Response(html.replace('</html>',ledger+'</html>'),{headers:{'Content-Type':'text/html; charset=utf-8'}});
   });
 });
 void import(pathToFileURL(join(root,'desktop/main.js')).href);
