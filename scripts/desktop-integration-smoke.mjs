@@ -23,12 +23,14 @@ const server=createServer(async(req,res)=>{
     const request=JSON.parse(body);
     const userMessage=request.messages.find(message=>message.role==='user');
     const isTest=request.messages.length===1&&userMessage?.content==='Reply only OK.';
+    let source;
     if(!isTest){
-      const {events}=JSON.parse(userMessage.content);
+      const {events,currentSources}=JSON.parse(userMessage.content);
+      source=currentSources.at(-1);
       receivedJointContext ||= events.some(event=>event.kind==='speech'&&event.text===speechText) &&
         events.some(event=>event.kind==='chat'&&event.user==='观众A'&&event.text===viewerText);
     }
-    res.end(JSON.stringify({choices:[{message:{content:isTest?'OK':JSON.stringify({action:'reply',text:'最近想找部轻松的电影看',reason:'接电影话题',confidence:.96,scene:'chat',respondsToSelf:false})}}]}));
+    res.end(JSON.stringify({choices:[{message:{content:isTest?'OK':JSON.stringify({action:'reply',source,text:'最近想找部轻松的电影看',reason:'接电影话题',confidence:.96,scene:'chat',respondsToSelf:false})}}]}));
   }else{res.statusCode=404;res.end('{}');}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

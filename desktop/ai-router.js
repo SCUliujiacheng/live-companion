@@ -2,7 +2,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createChatGPTClient} from './chatgpt-client.js';
 import {createLocalSpeech} from './local-speech.js';
-import {generateReply,transcribeAudio,replyMessages,parseCandidate} from '../extension/core/provider.js';
+import {generateReply,transcribeAudio,prepareReply,parseCandidate} from '../extension/core/provider.js';
 import {normalizeSettings} from '../extension/core/settings.js';
 
 // Provider choice is desktop-specific. The shared extension/API settings and
@@ -80,9 +80,9 @@ export function createAIRouter({directory,encryption,openExternal,fetchImpl,onCh
   async function generate(settings,events,options={}){
     await ready;
     if(config.mode!=='chatgpt-local')return generateReply(settings,events,{...options,fetchImpl});
-    const [system, user] = replyMessages(normalizeSettings(settings), events, options);
+    const { messages: [system, user], sources } = prepareReply(normalizeSettings(settings), events, options);
     const text = await chatgpt.respond({model:await model(), instructions:system.content, input:[user], signal:options.signal});
-    return parseCandidate(text);
+    return parseCandidate(text,sources);
   }
   async function transcribe(settings,blob,options={}){
     await ready;

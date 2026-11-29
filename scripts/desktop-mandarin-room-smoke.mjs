@@ -24,12 +24,15 @@ const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const { messages } = JSON.parse(Buffer.concat(chunks));
-    const { events } = JSON.parse(messages.find(message => message.role === 'user').content);
+    const { events, currentSources } = JSON.parse(messages.find(message => message.role === 'user').content);
     const speech = events.filter(event => event.kind === 'speech').map(event => event.text).join('');
     matched = /功能|模型|强大|強大/.test(speech) &&
       events.some(event => event.kind === 'chat' && event.user === '观众甲' && event.text === incoming);
+    const source = events.find(event => event.kind === 'chat' && event.text === incoming && currentSources.includes(event.ref))
+      ?? events.find(event => event.kind === 'speech' && currentSources.includes(event.ref) && /功能|模型|强大|強大/.test(event.text));
+    matched = matched && Boolean(source);
     console.log(JSON.stringify({ recognized: speech, combined: matched }));
-    const candidate = { action: matched ? 'reply' : 'wait', text: matched ? reply : '', reason: '合成测试', confidence: 0.95, scene: 'chat', respondsToSelf: false };
+    const candidate = { action: matched ? 'reply' : 'wait', text: matched ? reply : '', source: source?.ref, point: '模型读弹幕的声音', reason: '合成测试', confidence: 0.95, scene: 'chat', respondsToSelf: false };
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(candidate) } }] }));
   } catch (error) {

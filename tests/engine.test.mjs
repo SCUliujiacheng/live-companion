@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CompanionEngine } from '../extension/core/engine.js';
 import { ConversationPolicy } from '../extension/core/policy.js';
+import { prepareReply } from '../extension/core/provider.js';
 
 function harness(generate) {
   let time = 100_000; const sent = [];
@@ -95,6 +96,88 @@ test('a later chat timestamp cannot conceal a topic change delayed by transcript
   h.advance(2000);
   h.engine.addEvents([{id:'new-speech',kind:'speech',text:'换个话题吧',at:98000}]);
   assert.equal(h.engine.state.pending,null);
+});
+test('a natural new topic retires an in-flight reply even if the model ignores cancellation',async()=>{
+  let resolveOld;
+  const generated=[];
+  const strawberry={...reply,text:'草莓的酸味配糖衣正好'};
+  const h=harness((_settings,context)=>{
+    generated.push(context.at(-1).text);
+    return generated.length===1 ? new Promise(done=>{resolveOld=done;}) : strawberry;
+  });
+  h.engine.addEvents([{id:'apple',kind:'speech',text:'苹果切成小块放进漂亮的小杯子',at:100000}]);
+  const obsolete=h.engine.tick();
+  h.advance(4000);
+  h.engine.addEvents([{id:'strawberry',kind:'speech',text:'我想吃那种草莓的糖葫芦',at:104000}]);
+  h.advance(3500);await h.engine.tick();
+  resolveOld({...reply,text:'小杯子装苹果看着精致'});await obsolete;
+  assert.equal(h.engine.state.pending?.text,strawberry.text);
+  h.advance(5000);await h.engine.tick();
+  assert.deepEqual(h.sent,[strawberry.text]);
+});
+test('late ASR before automatic dispatch cancels the old subject without consuming the new source',async()=>{
+  const h=harness(async()=>reply);
+  h.engine.addEvents([
+    {id:'speech',kind:'speech',text:'我把切好的苹果装杯子了',at:94000},
+    {id:'chat',kind:'chat',text:'这个杯子真漂亮',at:100000},
+  ]);
+  await h.engine.tick();
+  h.advance(4999);
+  h.engine.addEvents([{id:'weather',kind:'speech',text:'但是天太冷了，每次都不想从被窝里出来',at:99000}]);
+  assert.equal(h.engine.state.pending,null);
+  assert.equal(h.engine.policy.canGenerate(104999),true);
+  h.advance(1);await h.engine.tick();assert.deepEqual(h.sent,[]);
+});
+test('chat bursts, filler ASR and out-of-order older speech keep a current countdown intact',async()=>{
+  const h=harness(async()=>reply);
+  h.engine.addEvents([{id:'apple',kind:'speech',text:'苹果切成小块放进漂亮的小杯子',at:100000}]);
+  await h.engine.tick();h.advance(4000);
+  h.engine.addEvents([
+    ...Array.from({length:12},(_,i)=>({id:'chat'+i,kind:'chat',text:'说说今晚的天气 '+i,at:104000})),
+    {id:'filler',kind:'speech',text:'对对对，嗯，就是这样',at:103500},
+    {id:'late',kind:'speech',text:'今晚很冷要躲在被窝里',at:95000},
+    {id:'detail',kind:'speech',text:'小杯子摆满一盘看着好看',at:104000},
+  ]);
+  h.advance(1000);await h.engine.tick();
+  assert.deepEqual(h.sent,[reply.text]);
+});
+test('shared framing words or a lone incidental noun do not keep a stale reply alive',async()=>{
+  for(const [before,after] of [
+    ['今天我想吃糖苹果','今天我想出去散步'],
+    ['我觉得这款苹果切块装杯挺好看','我觉得天冷还是想钻被窝'],
+    ['在学校门口新开的小吃店买了杯奶茶','学校的游泳队比赛拿第一名'],
+    ['I went hiking up a mountain','I started learning to play a piano'],
+  ]){
+    const h=harness(async()=>reply);
+    h.engine.addEvents([{id:'old',kind:'speech',text:before,at:100000}]);
+    await h.engine.tick();assert.ok(h.engine.state.pending);
+    h.advance(2000);h.engine.addEvents([{id:'new',kind:'speech',text:after,at:102000}]);
+    assert.equal(h.engine.state.pending,null,after);
+  }
+});
+test('a standalone ASR credit cannot cancel automatic delivery or become the next model source',async()=>{
+  for(const credit of ['字幕製作人', '字幕制作：', '謝謝收看。', 'Thanks for watching!']){
+    const h=harness(async()=>reply);
+    h.engine.addEvents([{id:'host',kind:'speech',text:'打这个可能有点吵',at:100000}]);
+    await h.engine.tick();
+    h.advance(4800);
+    h.engine.addEvents([{id:'asr',kind:'speech',text:credit,at:104800}]);
+    const {messages}=prepareReply({},h.engine.state.events);
+    const input=JSON.parse(messages[1].content);
+    assert.deepEqual(input.currentSources,[1],credit);
+    h.advance(200);await h.engine.tick();assert.deepEqual(h.sent,[reply.text],credit);
+  }
+});
+test('a real discussion of subtitles or an English topic can still replace the subject',async()=>{
+  for(const line of ['我想把字幕调大一点','那个字幕制作人是谁呀','I started learning to play the piano']){
+    const h=harness(async()=>reply);
+    h.engine.addEvents([{id:'host',kind:'speech',text:'打这个可能有点吵',at:100000}]);
+    await h.engine.tick();h.advance(4800);
+    h.engine.addEvents([{id:'new',kind:'speech',text:line,at:104800}]);
+    const {messages}=prepareReply({},h.engine.state.events);
+    assert.deepEqual(JSON.parse(messages[1].content).currentSources,[2],line);
+    assert.equal(h.engine.state.pending,null,line);
+  }
 });
 test('a manual self message and a clearly announced new round cancel old answers',async()=>{
   for(const event of [

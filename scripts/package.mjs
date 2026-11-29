@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REQUIRED_FILES = [
   'manifest.json', 'background.js', 'content.js', 'offscreen.js', 'offscreen.html',
   'sidepanel.js', 'sidepanel.html', 'sidepanel.css', 'core/settings.js',
-  'core/provider.js', 'core/policy.js', 'core/engine.js', 'audio/capture.js',
+  'core/provider.js', 'core/policy.js', 'core/engine.js', 'core/topic.js', 'audio/capture.js',
   'audio/pcm-worklet.js', 'audio/wav.js',
 ];
 const ICON_FILES = [16, 32, 48, 128].map(size => `icons/icon-${size}.png`);

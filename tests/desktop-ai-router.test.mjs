@@ -13,7 +13,7 @@ async function fixture(t,overrides={}){
   const state={connected:true,sharing:true,models:[{id:'test-fast-mini',name:'Test Fast'}]};
   const speechState={cached:true,status:'ready'};
   const chatgpt={getState:async()=>({...state}),listModels:async()=>state.models,
-    respond:async args=>{calls.push(args);return JSON.stringify({action:'reply',text:'这个话题好有意思',reason:'接话',scene:'chat',respondsToSelf:false,confidence:.9});},
+    respond:async args=>{calls.push(args);return JSON.stringify({action:'reply',source:1,text:'这个话题好有意思',reason:'接话',scene:'chat',respondsToSelf:false,confidence:.9});},
     signIn:async()=>{},cancelSignIn:async()=>{},signOut:async()=>{state.connected=false;},selectAccount:async()=>{},close:async()=>{}};
   const speech={getState:()=>({...speechState}),prepare:async()=>{},transcribe:async(blob,options)=>{calls.push({blob,options});return '本地转写';},close:async()=>{}};
   const router=createAIRouter({directory,encryption:{},openExternal:async url=>calls.push(url),chatgpt,speech,...overrides});
@@ -51,7 +51,7 @@ test('logged-in and API generation use identical instructions and room evidence'
   let apiMessages;
   const f = await fixture(t, { fetchImpl: async (_url, options) => {
     apiMessages = JSON.parse(options.body).messages;
-    const reply = { action: 'reply', text: '那碗也得攒够一锅才开工', confidence: .9, scene: 'chat', respondsToSelf: false };
+    const reply = { action: 'reply', source: 1, text: '那碗也得攒够一锅才开工', confidence: .9, scene: 'chat', respondsToSelf: false };
     return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] });
   } });
   const settings = normalizeSettings({ style: '口语短句', maxLength: 24, chat: { apiKey: 'local-test-only' } });
@@ -59,7 +59,7 @@ test('logged-in and API generation use identical instructions and room evidence'
     { kind: 'speech', text: '一般会攒两顿的碗一起洗', at: 1_000 },
     { kind: 'chat', text: '洗碗机也得等满', at: 2_000 },
   ];
-  const room = { roomTitle: '主播下厨，边做边聊' };
+  const room = { roomTitle: '主播下厨，边做边聊', recentReplies: [{text:'洗碗得攒着',point:'攒碗一起洗',status:'offered'}] };
   await f.router.generate(settings, events, room);
   const accountRequest = f.calls[0];
   await f.router.command('ai-set-mode', { mode: 'api-local' });
@@ -69,6 +69,7 @@ test('logged-in and API generation use identical instructions and room evidence'
   assert.match(accountRequest.instructions, /24 个字符/);
   const context = JSON.parse(accountRequest.input[0].content);
   assert.equal(context.roomTitle, room.roomTitle);
+  assert.deepEqual(context.recentReplies, room.recentReplies);
   assert.ok(!accountRequest.instructions.includes(room.roomTitle));
   assert.equal(context.style, settings.style);
   assert.deepEqual(context.events.map(event => event.text), events.map(event => event.text));

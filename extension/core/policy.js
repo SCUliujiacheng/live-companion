@@ -5,6 +5,8 @@ const FRESH_MS = 15_000;
 const DUPLICATE_MS = 10 * 60_000;
 const clean = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
 const comparable = value => clean(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const words = new Intl.Segmenter('zh', { granularity: 'word' });
+const particles = new Set('的 了 是 吗 嘛 呢 吧 呀 啊 呗 啦 哦 喔 这 那 一个 这个 那个 还 也 也要 就 都 真 挺 很'.split(' '));
 
 function similar(a, b) {
   const left = comparable(a);
@@ -17,11 +19,32 @@ function similar(a, b) {
   return shorter.length >= 6 && longer.includes(shorter) && shorter.length / longer.length >= 0.8;
 }
 
+// Word order and conversational padding can change while the observation stays
+// the same. Require nearly all of the shorter sentence's content words; merely
+// sharing a subject is normal in an ongoing conversation.
+function contentWords(text) {
+  const normalized = clean(text).normalize('NFKC').toLowerCase().replace(/(\d+)\s*[块塊元圆圓]/gu, '$1元');
+  return new Set(Array.from(words.segment(normalized))
+    .filter(({ segment, isWordLike }) => isWordLike && !particles.has(segment))
+    .map(({ segment }) => segment));
+}
+
+function repeatsDetail(left, right) {
+  if (similar(left, right)) return true;
+  if (!left || !right) return false;
+  const a = contentWords(left), b = contentWords(right);
+  const smaller = Math.min(a.size, b.size), larger = Math.max(a.size, b.size);
+  if (smaller < 3) return false;
+  const shared = [...a].filter(word => b.has(word)).length;
+  return shared / smaller >= 0.9 && shared / larger >= 0.5;
+}
+
 export class ConversationPolicy {
   constructor(settings = {}) {
     this.settings = normalizeSettings(settings);
     this.events = [];
     this.sent = [];
+    this.replies = [];
     this.lastSentAt = -Infinity;
     this._sequence = 0;
     this._consumedSequence = 0;
@@ -31,6 +54,11 @@ export class ConversationPolicy {
   }
 
   get sequence() { return this._sequence; }
+
+  recentReplies(now = Date.now()) {
+    return this.replies.filter(reply => now - reply.at <= DUPLICATE_MS)
+      .slice(-12).map(({ text, point, status }) => ({ text, point, status }));
+  }
 
   addEvent(event) {
     if (!event || !['speech', 'chat', 'self'].includes(event.kind)) return false;
@@ -97,6 +125,12 @@ export class ConversationPolicy {
     if (!text || [...text].length > this.settings.maxLength) return { ok: false, reason: '回复为空或超过字数上限' };
     if (/https?:\/\/|www\./i.test(text)) return { ok: false, reason: '自动回复不发送链接' };
     if (this.sent.some(sent => now - sent.at <= DUPLICATE_MS && similar(sent.text, text))) return { ok: false, reason: '这句话刚刚说过，避免复读' };
+    const point = clean(candidate.point).slice(0, 80);
+    if (this.replies.some(prior => now - prior.at <= DUPLICATE_MS &&
+        (repeatsDetail(text, prior.text) || repeatsDetail(point, prior.point)))) {
+      return { ok: false, reason: '刚刚已经接过同一层意思，等新的细节' };
+    }
+    this.replies = [...this.replies.filter(reply => now - reply.at <= DUPLICATE_MS), { text, point, status: 'offered', at: now }].slice(-30);
     this._pending = true;
     return { ok: true, text, reason: clean(candidate.reason).slice(0, 160) || '接住当前话题' };
   }
@@ -107,12 +141,19 @@ export class ConversationPolicy {
     this.sent = this.sent.filter(sent => now - sent.at <= DUPLICATE_MS);
     this.sent.push({ text: clean(text), at: now });
     if (this.sent.length > 30) this.sent.shift();
+    const offered = this.replies.at(-1);
+    if (offered?.text === clean(text) && offered.status === 'offered') {
+      offered.status = 'sent';
+      offered.at = now;
+    } else {
+      this.replies = [...this.replies, { text: clean(text), point: '', status: 'sent', at: now }].slice(-30);
+    }
     this.addEvent({ id: `sent:${now}:${this.sent.length}`, kind: 'self', text, user: this.settings.nickname, at: now });
   }
 
-  cancelPending(now = Date.now(), throughSequence = this._sequence) {
+  cancelPending(now = Date.now(), throughSequence = this._sequence, cooldownMs = 3000) {
     this._pending = false;
     this._consumedSequence = throughSequence;
-    this._cancelUntil = now + 3000;
+    this._cancelUntil = now + cooldownMs;
   }
 }

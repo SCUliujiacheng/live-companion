@@ -2,7 +2,7 @@
 
 给 B 站观众使用的 **Windows 桌面陪聊助手**。登录自己的 B 站账号、连接 AI、打开主播的直播间，结合主播声音和新弹幕生成简短接话。默认通过 **ChatGPT 账号登录 + 本地声音识别** 使用，也保留自行填写 API 的方式。支持确认后发送和可取消倒计时的自动接话。
 
-**[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.4/LiveCompanion-Setup-0.2.4-x64.exe)**，或到 [发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.4) 下载便携版与校验值。程序按 [MIT 许可证](LICENSE) 免费开放，可以把安装包分享给朋友；每个人使用自己的 B 站账号和 AI 账号或 API Key。无需 Chrome 商店、浏览器开发者模式、Node.js 或自建服务器。ChatGPT 路线使用账号获准的模型与用量；API 路线由对应服务商单独计费，不含无限免费调用。
+**[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.5/LiveCompanion-Setup-0.2.5-x64.exe)**，或到 [发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.5) 下载便携版与校验值。程序按 [MIT 许可证](LICENSE) 免费开放，可以把安装包分享给朋友；每个人使用自己的 B 站账号和 AI 账号或 API Key。无需 Chrome 商店、浏览器开发者模式、Node.js 或自建服务器。ChatGPT 路线使用账号获准的模型与用量；API 路线由对应服务商单独计费，不含无限免费调用。
 
 [查看发行文件](https://github.com/SCUliujiacheng/live-companion/releases) · [Windows 上手指南](docs/WINDOWS-QUICKSTART.md) · [隐私说明](PRIVACY.md) · [反馈问题](https://github.com/SCUliujiacheng/live-companion/issues)
 
@@ -12,14 +12,14 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `LiveCompanion-Setup-0.2.4-x64.exe` | 安装版，安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。 |
-| `LiveCompanion-Portable-0.2.4-x64.exe` | 便携启动版，直接运行。应用数据仍保存在当前用户的应用数据目录，并非全部保存在 EXE 旁边。 |
+| `LiveCompanion-Setup-0.2.5-x64.exe` | 安装版，安装到当前 Windows 用户，创建桌面和开始菜单快捷方式。 |
+| `LiveCompanion-Portable-0.2.5-x64.exe` | 便携启动版，直接运行。应用数据仍保存在当前用户的应用数据目录，并非全部保存在 EXE 旁边。 |
 
 1. 安装或运行程序，在左侧 B 站页面通过 B 站自己的登录入口登录。应用使用独立登录状态，已有 Chrome / Edge 登录不会被自动导入。
 2. 在顶部粘贴 `https://live.bilibili.com/房间号`，或直接输入房间号，点击「打开直播间」。确认直播正在播放，能听到主播声音。
 3. 打开右侧「AI 设置」，保持「登录账号」，点击 **Continue with ChatGPT**，在官方页面自行完成登录和授权。点击「下载并准备识音模型」，首次约下载 80 MB，之后复用本地模型。
-4. 先选择「我来确认」，再点「开始陪聊」。搭子会识别当前 B 站账号，识别不到时可手填昵称。有合适的候选回复时，确认内容后点「现在发送」。
-5. 确认转写、回复和账号发送都正常后，先点「结束」，再选择「自动接话」并重新开始。发送前可点「这句不发」取消。
+4. 选择「自动接话」并点「开始陪聊」。搭子会识别当前 B 站账号，有合适的回复就倒计时发送。账号识别失败时可在设置中填写自己的准确昵称。
+5. 想跳过某一句时点「这句不发」，离开直播间时点「结束」。如需逐句预览，在开始前选择「我来确认」即可。
 
 程序不提供预置密钥，也不会自动创建服务商账号或 API Key。当前测试包未做代码签名，Windows 可能显示发布者未知；请从本项目 Release 获取文件。
 
@@ -76,7 +76,7 @@ ChatGPT 路线在本机转写声音，将文字上下文和弹幕交给 ChatGPT�
 
 ## 测试范围与已知限制
 
-Windows 0.2.4 在 B 站 34 号房完成了真实账号验收。桌面端在本机转写赛事解说，读取同时到达的弹幕，通过已授权的 ChatGPT 生成一句回应。自动倒计时后，B 站返回成功，程序收到本人弹幕回显，计数为一条，随后停止。
+Windows 0.2.5 在 B 站「虚拟日常」聊天直播间连续开了约 5 分钟自动接话。主播和弹幕先讨论一段声音像什么语言，随后转到数学证明，之后又聊回语言。软件收到 40 段本机转写和 727 条观众弹幕，生成 7 条候选，其中 4 条在话题更新时撤回。其余 3 条自动送出，均取得 B 站成功响应和本人弹幕回显。测试期间没有点击逐句发送。
 
 回归测试覆盖 API 配置和请求、草稿保护、重复消息、暂停、换房、离线识音、安装和便携启动。可配置 API 通过本地兼容 HTTP 服务验收，各家付费模型的可用性和回复质量取决于所填服务。快速解说、口音和背景音仍可能造成转写错误。
 

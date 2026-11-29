@@ -157,3 +157,28 @@ test('full-width latin reply variants are still duplicates', () => {
   p.addEvent(speech('新的话题', NOW + 46_000));
   assert.equal(p.consider(reply('ＴＨＡＴ ｉｓ ａ ｇｏｏｄ ｉｄｅａ'), NOW + 46_000).ok, false);
 });
+
+test('a cancelled price reaction suppresses a paraphrase with reordered words but leaves new details open', () => {
+  const policy = ready();
+  policy.consider(reply('蘸糖的苹果一个20块啊，难怪只能吃一点'), NOW);
+  policy.cancelPending(NOW + 1_000);
+  policy.addEvent(speech('苹果20块，外面浇一层糖', NOW + 6_000));
+  assert.equal(policy.consider(reply('蘸糖的苹果也要20块啊'), NOW + 6_000).ok, false);
+  policy.addEvent(speech('是切开装在小杯子里的', NOW + 12_000));
+  assert.equal(policy.consider(reply('这苹果切块装杯倒是好分着吃'), NOW + 12_000).ok, true);
+  assert.deepEqual(policy.recentReplies(NOW + 12_000).map(item => item.status), ['offered','offered']);
+  assert.equal(policy.sent.length, 0);
+});
+
+test('a shared point blocks differently worded reactions while a different point on the same subject can be sent', () => {
+  const policy = ready();
+  const point = '一份糖苹果价格偏高';
+  assert.equal(policy.consider({...reply('这个甜品可不便宜'),point}, NOW).ok, true);
+  policy.markSent('这个甜品可不便宜', NOW + 2_000);
+  policy.addEvent(speech('一份就得这么多钱', NOW + 50_000));
+  assert.equal(policy.consider({...reply('小钱包要哭了'),point}, NOW + 50_000).ok, false);
+  assert.deepEqual(policy.recentReplies(NOW + 50_000), [{text:'这个甜品可不便宜',point,status:'sent'}]);
+  policy.addEvent(speech('我想学着自己做，糖要煮到冒泡', NOW + 55_000));
+  assert.equal(policy.consider({...reply('怎么判断糖熬好了？'),point:'判断糖衣的火候'}, NOW + 55_000).ok, true);
+  assert.deepEqual(policy.recentReplies(NOW + 700_000), []);
+});

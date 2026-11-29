@@ -8,7 +8,7 @@ import { buildPackages, buildZip, crc32 } from '../scripts/package.mjs';
 const coreFiles = [
   'manifest.json', 'background.js', 'content.js', 'offscreen.js', 'offscreen.html',
   'sidepanel.js', 'sidepanel.html', 'sidepanel.css', 'core/settings.js',
-  'core/provider.js', 'core/policy.js', 'core/engine.js', 'audio/capture.js',
+  'core/provider.js', 'core/policy.js', 'core/engine.js', 'core/topic.js', 'audio/capture.js',
   'audio/pcm-worklet.js', 'audio/wav.js',
 ];
 const iconFiles = [16, 32, 48, 128].map(size => `icons/icon-${size}.png`);
@@ -111,7 +111,7 @@ test('packaging includes only approved extension files and excludes hidden, temp
   for (const zip of ['live-companion.zip', 'live-companion-chrome-web-store.zip']) {
     const bytes = await readFile(join(sample.outputDir, zip));
     assert.equal(bytes.includes(Buffer.from('fixture-private-secret-do-not-package')), false);
-    assert.equal(inspectZip(bytes).length, 19);
+    assert.equal(inspectZip(bytes).length, coreFiles.length + iconFiles.length);
   }
 });
 

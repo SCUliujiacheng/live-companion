@@ -1,8 +1,7 @@
-// Most transcriptions arrive in chunks. Another chunk doesn't necessarily
-// change the topic; keep the answer bound to the age of its original inputs.
+import { hasSpeechContent, supersedesSpeech } from './topic.js';
+
 const SOURCE_LIFETIME_MS = 30_000;
 const CANDIDATE_LIFETIME_MS = 20_000;
-const TOPIC_CHANGE = /换个话题|換個話題|说回|說回|不聊这个了|不聊這個了|(?:新(?:的|一)?|下一)(?:个|個)?回合(?:开始|開始|来了|來了)|(?:现在|現在|接下来|接下來)(?:我们|我們|我)?(?:来|來)?唱/;
 
 export class CompanionEngine {
   constructor({settings,policy,generate,send,emit,now=Date.now}) {
@@ -13,7 +12,7 @@ export class CompanionEngine {
   publish(){this.emit({...this.state,events:[...this.state.events],logs:[...this.state.logs]});}
   log(text,level='info'){this.state.logs=[...this.state.logs,{id:crypto.randomUUID(),at:this.now(),text,level}].slice(-40);this.publish();}
   start({sessionId,room,mode}) {this.sessionId=sessionId;Object.assign(this.state,{status:'listening',room,mode,error:'',activity:'听主播说话中'});this.publish();}
-  invalidate(throughSequence){this.epoch++;this.controller?.abort();this.controller=null;this.topic=null;this.state.pending=null;this.policy.cancelPending(this.now(),throughSequence);}
+  invalidate(throughSequence,cooldownMs){this.epoch++;this.controller?.abort();this.controller=null;this.topic=null;this.state.pending=null;this.policy.cancelPending(this.now(),throughSequence,cooldownMs);}
   pause(reason='已暂停接话'){this.invalidate();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
   resume(){this.invalidate();this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
   stop(){this.invalidate();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
@@ -34,10 +33,14 @@ export class CompanionEngine {
       if(!this.topic)continue;
       // Speech carries the start time of its audio chunk. Chat arriving while
       // that chunk was being transcribed must not mask a genuine topic change.
-      const changedTopic=accepted.kind==='speech' && accepted.at>=this.topic.latestSpeechAt && TOPIC_CHANGE.test(accepted.text);
+      const changedTopic=accepted.kind==='speech' && accepted.at>=this.topic.latestSpeechAt &&
+        supersedesSpeech(accepted.text,[this.topic.sourceText,this.state.pending?.text]);
       if((accepted.kind==='self' && accepted.at>=this.topic.latestAt) || changedTopic){
-        this.invalidate(previousSequence);
+        this.invalidate(previousSequence,changedTopic?0:undefined);
         this.state.activity='话题已更新，继续听';
+        if(changedTopic)this.log('主播已聊到新内容，跳过上一句');
+      }else if(accepted.kind==='speech' && accepted.at>this.topic.latestSpeechAt && hasSpeechContent(accepted.text)){
+        this.topic.latestSpeechAt=accepted.at;
       }
     }
     this.publish();
@@ -56,13 +59,14 @@ export class CompanionEngine {
     this.lastAttempt=now;const epoch=this.epoch;
     const context=this.policy.getContext(now);
     const latestAt=Math.max(...context.filter(event=>event.kind!=='self').map(event=>event.at));
-    const latestSpeechAt=Math.max(...context.filter(event=>event.kind==='speech').map(event=>event.at));
-    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt,expiresAt:latestAt+SOURCE_LIFETIME_MS};
+    const byTime=context.filter(event=>event.kind!=='self').sort((a,b)=>b.at-a.at);
+    const speech=byTime.find(event=>event.kind==='speech' && hasSpeechContent(event.text));
+    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt:speech?.at??-Infinity,sourceText:(speech||byTime[0]).text,expiresAt:latestAt+SOURCE_LIFETIME_MS};
     this.topic=topic;
     const controller=new AbortController();this.controller=controller;
     this.state.activity='正在想一句合适的回应';this.publish();
     try{
-      const candidate=await this.generate(this.settings,context,{signal:controller.signal,roomTitle:this.state.room?.title});
+      const candidate=await this.generate(this.settings,context,{signal:controller.signal,roomTitle:this.state.room?.title,recentReplies:this.policy.recentReplies(now)});
       if(epoch!==this.epoch||this.state.status!=='listening')return;
       const createdAt=this.now();
       if(createdAt>topic.expiresAt){this.expire();return;}

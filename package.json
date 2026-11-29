@@ -1,6 +1,6 @@
 {
   "name": "live-companion",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "main": "desktop/main.js",
   "author": "SCUliujiacheng",
   "private": true,
