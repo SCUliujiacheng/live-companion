@@ -30,6 +30,8 @@ export class ConversationPolicy {
     this._ids = new Set();
   }
 
+  get sequence() { return this._sequence; }
+
   addEvent(event) {
     if (!event || !['speech', 'chat', 'self'].includes(event.kind)) return false;
     const text = clean(event.text).slice(0, 2000);
@@ -46,10 +48,24 @@ export class ConversationPolicy {
       return similar(sent.text, text) || (kind === 'speech' && sentKey.length >= 6 && comparable(text).includes(sentKey));
     });
     if (ownName || echo) kind = 'self';
+    // Keep individual chat messages visible, but a room repeating the same
+    // line is not new evidence for another paid model call.
+    const repeated = kind === 'chat' && this.events.some(previous =>
+      previous.kind === 'chat' && previous.text === text && Math.abs(at - previous.at) <= FRESH_MS);
     this.events.push({ id, kind, text, user, at });
     this._ids.add(id);
-    if (kind !== 'self') this._sequence++;
-    while (this.events.length > 100) this._ids.delete(this.events.shift().id);
+    if (kind !== 'self' && !repeated) this._sequence++;
+    if (this.events.length > 100) {
+      // A burst of chat must not evict all the broadcaster's words. Retain up
+      // to eight recent speech segments within the same total event budget.
+      let index = 0;
+      const oldest = this.events[0];
+      if (oldest.kind === 'speech' && at - oldest.at <= CONTEXT_MS &&
+          this.events.filter(item => item.kind === 'speech').length <= 8) {
+        index = this.events.findIndex(item => item.kind !== 'speech');
+      }
+      this._ids.delete(this.events.splice(index, 1)[0].id);
+    }
     return true;
   }
 
@@ -57,14 +73,22 @@ export class ConversationPolicy {
     return this.events.filter(event => now - event.at <= CONTEXT_MS && event.at <= now + 1000).map(event => ({ ...event }));
   }
 
+  eligible(now, sequence) {
+    return !this._pending && now >= this._cancelUntil && now - this.lastSentAt >= this.settings.minIntervalSec * 1000 &&
+      sequence > this._consumedSequence && sequence <= this._sequence;
+  }
+
   canGenerate(now = Date.now()) {
-    if (this._pending || now < this._cancelUntil || now - this.lastSentAt < this.settings.minIntervalSec * 1000 || this._sequence <= this._consumedSequence) return false;
+    if (!this.eligible(now, this._sequence)) return false;
     return this.events.some(event => event.kind !== 'self' && event.at <= now + 1000 && now - event.at <= FRESH_MS);
   }
 
-  consider(candidate, now = Date.now()) {
-    if (!this.canGenerate(now)) return { ok: false, reason: '等待新的有效话题，或仍在发言间隔内' };
-    this._consumedSequence = this._sequence;
+  consider(candidate, now = Date.now(), throughSequence) {
+    // A snapshot already met the 15s freshness gate before the network call.
+    // Its lifetime, including model latency, is checked by the engine on return.
+    const eligible = throughSequence === undefined ? this.canGenerate(now) : this.eligible(now, throughSequence);
+    if (!eligible) return { ok: false, reason: '等待新的有效话题，或仍在发言间隔内' };
+    this._consumedSequence = throughSequence ?? this._sequence;
     if (!candidate || candidate.action !== 'reply') return { ok: false, reason: '暂时安静，等待合适的接话时机' };
     if (candidate.scene !== 'chat') return { ok: false, reason: '唱歌或场景不确定，暂不插话' };
     if (typeof candidate.confidence !== 'number' || !Number.isFinite(candidate.confidence) || candidate.confidence < 0.65) return { ok: false, reason: '接话把握不足' };
@@ -86,9 +110,9 @@ export class ConversationPolicy {
     this.addEvent({ id: `sent:${now}:${this.sent.length}`, kind: 'self', text, user: this.settings.nickname, at: now });
   }
 
-  cancelPending(now = Date.now()) {
+  cancelPending(now = Date.now(), throughSequence = this._sequence) {
     this._pending = false;
-    this._consumedSequence = this._sequence;
+    this._consumedSequence = throughSequence;
     this._cancelUntil = now + 3000;
   }
 }

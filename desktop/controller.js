@@ -3,7 +3,7 @@ import {ConversationPolicy} from '../extension/core/policy.js';
 import {CompanionEngine} from '../extension/core/engine.js';
 import {generateReply, transcribeAudio, testProvider} from '../extension/core/provider.js';
 
-const initialState=room=>({status:'idle',room,mode:'review',singing:false,level:0,events:[],logs:[],pending:null,sentCount:0,error:'',activity:room?'直播间已就绪，填写 API 后开始':'请先选择 B站直播间'});
+const initialState=room=>({status:'idle',room,mode:'review',singing:false,level:0,events:[],logs:[],pending:null,sentCount:0,error:'',activity:room?'直播间已就绪，连接 AI 后可开始陪聊':'请先选择 B站直播间'});
 const clean=(value,max=500)=>typeof value==='string'?value.trim().slice(0,max):'';
 const call=(fn,...args)=>{try{return Promise.resolve(fn(...args));}catch(error){return Promise.reject(error);}};
 
@@ -90,6 +90,8 @@ export class DesktopController {
       const attached=await this.roomCommand('attach',{sessionId:session.id,roomId:room.roomId,nickname:this.settings.nickname});
       ensureCurrent();
       if(!attached?.ok)throw new Error(this.safeError(attached?.error,'无法连接直播间弹幕'));
+      room.title=clean(attached.title,200)||room.title;
+      this.room=room;
       const engine=new CompanionEngine({settings:this.settings,policy:new ConversationPolicy(this.settings),now:this.now,
         generate:async(...args)=>{try{return await this.generate(...args);}catch(error){throw new Error(this.safeError(error,'AI 请求失败'));}},
         send:(text,meta)=>this.send(text,meta),

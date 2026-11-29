@@ -57,7 +57,7 @@ try {
   await page.locator('#chat-base-url').fill('http://127.0.0.1:' + server.address().port + '/v1');
   await page.locator('#chat-api-key').fill('fixture-chat-only');
   await page.locator('#chat-model').fill('test-chat');
-  await page.locator('#nickname').fill('测试观众');
+  assert.equal(await page.locator('#nickname').inputValue(), '', 'acceptance starts with no manually configured nickname');
   await page.locator('#save-settings').click();
   await page.waitForFunction(() => document.querySelector('#feedback').textContent.includes('设置已保存'));
   await page.locator('#close-settings').click();

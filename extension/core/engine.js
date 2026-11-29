@@ -1,29 +1,44 @@
-// Lifecycle controller; transport and clock are injectable so cancellation can be tested.
+// Most transcriptions arrive in chunks. Another chunk doesn't necessarily
+// change the topic; keep the answer bound to the age of its original inputs.
+const SOURCE_LIFETIME_MS = 30_000;
+const CANDIDATE_LIFETIME_MS = 20_000;
+const TOPIC_CHANGE = /换个话题|換個話題|说回|說回|不聊这个了|不聊這個了|(?:新(?:的|一)?|下一)(?:个|個)?回合(?:开始|開始|来了|來了)|(?:现在|現在|接下来|接下來)(?:我们|我們|我)?(?:来|來)?唱/;
+
 export class CompanionEngine {
   constructor({settings,policy,generate,send,emit,now=Date.now}) {
     Object.assign(this,{settings,policy,generate,send,emit,now});
-    this.epoch=0; this.revision=0; this.busy=false; this.sending=false; this.lastAttempt=0;
+    this.epoch=0; this.controller=null; this.topic=null; this.sending=false; this.lastAttempt=-Infinity;
     this.state={status:'idle',room:null,mode:'review',singing:false,level:0,events:[],logs:[],pending:null,sentCount:0,error:'',activity:'等待开始'};
   }
   publish(){this.emit({...this.state,events:[...this.state.events],logs:[...this.state.logs]});}
   log(text,level='info'){this.state.logs=[...this.state.logs,{id:crypto.randomUUID(),at:this.now(),text,level}].slice(-40);this.publish();}
   start({sessionId,room,mode}) {this.sessionId=sessionId;Object.assign(this.state,{status:'listening',room,mode,error:'',activity:'听主播说话中'});this.publish();}
-  invalidate(){this.epoch++;this.controller?.abort();this.controller=null;this.state.pending=null;this.policy.cancelPending(this.now());}
+  invalidate(throughSequence){this.epoch++;this.controller?.abort();this.controller=null;this.topic=null;this.state.pending=null;this.policy.cancelPending(this.now(),throughSequence);}
   pause(reason='已暂停接话'){this.invalidate();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
   resume(){this.invalidate();this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
   stop(){this.invalidate();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
   cancel(reason='已取消本条回复'){this.invalidate();this.log(reason);}
   setSinging(value){this.invalidate();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
-  setActivity(value){this.speaking=Boolean(value.speaking);this.activityAt=this.now();}
+  setActivity(value){
+    const speaking=Boolean(value.speaking);
+    if(speaking&&!this.speaking)this.activityAt=this.now();
+    this.speaking=speaking;
+  }
   addEvents(events){
     if(this.state.status!=='listening')return;
     for(const event of events){
-      if(!event.text?.trim()||!['speech','chat','self'].includes(event.kind))continue;
-      if(this.state.events.some(e=>e.id===event.id))continue;
-      this.revision++;
-      if(event.kind==='speech'&&(this.busy||this.state.pending))this.invalidate();
-      this.policy.addEvent(event);
-      this.state.events=[...this.state.events,event].slice(-100);
+      const previousSequence=this.policy.sequence;
+      if(!this.policy.addEvent(event))continue;
+      const accepted=this.policy.events.at(-1);
+      this.state.events=[...this.state.events,accepted].slice(-100);
+      if(!this.topic)continue;
+      // Speech carries the start time of its audio chunk. Chat arriving while
+      // that chunk was being transcribed must not mask a genuine topic change.
+      const changedTopic=accepted.kind==='speech' && accepted.at>=this.topic.latestSpeechAt && TOPIC_CHANGE.test(accepted.text);
+      if((accepted.kind==='self' && accepted.at>=this.topic.latestAt) || changedTopic){
+        this.invalidate(previousSequence);
+        this.state.activity='话题已更新，继续听';
+      }
     }
     this.publish();
   }
@@ -31,33 +46,45 @@ export class CompanionEngine {
     if(this.state.status!=='listening'||this.state.singing||this.sending)return;
     const now=this.now();
     if(this.state.pending){
-      if(now-this.state.pending.createdAt>20000){this.cancel('话题已过，跳过这条回复');return;}
+      if(now>this.state.pending.expiresAt){this.expire();return;}
       if(this.state.mode==='auto'&&now>=this.state.pending.dueAt)await this.sendNow();
       return;
     }
-    if(this.busy||now-this.lastAttempt<3500||!this.policy.canGenerate(now))return;
+    if(this.controller||now-this.lastAttempt<3500||!this.policy.canGenerate(now))return;
     // Wait briefly at the onset of speech; sustained music must not block the model forever.
     if(this.speaking&&now-(this.activityAt||0)<1200)return;
-    this.busy=true;this.lastAttempt=now;const epoch=this.epoch;
+    this.lastAttempt=now;const epoch=this.epoch;
+    const context=this.policy.getContext(now);
+    const latestAt=Math.max(...context.filter(event=>event.kind!=='self').map(event=>event.at));
+    const latestSpeechAt=Math.max(...context.filter(event=>event.kind==='speech').map(event=>event.at));
+    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt,expiresAt:latestAt+SOURCE_LIFETIME_MS};
+    this.topic=topic;
     const controller=new AbortController();this.controller=controller;
     this.state.activity='正在想一句合适的回应';this.publish();
     try{
-      const candidate=await this.generate(this.settings,this.policy.getContext(now),{signal:controller.signal});
+      const candidate=await this.generate(this.settings,context,{signal:controller.signal,roomTitle:this.state.room?.title});
       if(epoch!==this.epoch||this.state.status!=='listening')return;
-      const decision=this.policy.consider(candidate,this.now());
+      const createdAt=this.now();
+      if(createdAt>topic.expiresAt){this.expire();return;}
+      const decision=this.policy.consider(candidate,createdAt,topic.sequence);
       if(decision.ok){
-        this.state.pending={text:decision.text,reason:candidate.reason||'接当前话题',createdAt:this.now(),dueAt:this.now()+this.settings.countdownSec*1000};
+        this.state.pending={text:decision.text,reason:decision.reason,createdAt,dueAt:createdAt+this.settings.countdownSec*1000,expiresAt:Math.min(topic.expiresAt,createdAt+CANDIDATE_LIFETIME_MS)};
         this.state.activity=this.state.mode==='auto'?'准备接话，可随时取消':'回复已准备好，等你发送';
-      }else{this.state.activity='继续听，暂不插话';this.log(candidate.reason||decision.reason||'这次选择安静');}
+        this.log(`候选：${decision.text}`);
+      }else{
+        this.topic=null;this.state.activity='继续听，暂不插话';
+        this.log(candidate.action==='wait'&&candidate.reason?candidate.reason:decision.reason);
+      }
     }catch(error){
       if(epoch===this.epoch&&!controller.signal.aborted){this.state.error=error.message;this.pause('AI 请求失败，已暂停接话');this.log(error.message,'error');}
-    }finally{this.busy=false;if(this.controller===controller)this.controller=null;this.publish();}
+    }finally{if(this.controller===controller)this.controller=null;this.publish();}
   }
+  expire(){this.invalidate(this.topic?.sequence);this.state.activity='继续听新的话题';this.log('话题已过，跳过这条回复');}
   async sendNow(){
     const p=this.state.pending;
     if(!p||this.sending||this.state.status!=='listening'||this.state.singing)return {ok:false,error:'没有可发送的回复'};
-    if(this.now()-p.createdAt>20000){this.cancel('回复已过期');return {ok:false,error:'回复已过期'};}
-    const epoch=this.epoch;this.sending=true;this.state.pending=null;this.publish();
+    if(this.now()>p.expiresAt){this.expire();return {ok:false,error:'回复已过期'};}
+    const epoch=this.epoch;this.sending=true;this.topic=null;this.state.pending=null;this.publish();
     try{
       const result=await this.send(p.text,{sessionId:this.sessionId,messageId:crypto.randomUUID()});
       if(epoch!==this.epoch)return {ok:false,error:'会话已改变'};

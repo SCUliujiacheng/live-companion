@@ -47,6 +47,34 @@ test('local speech receives the captured blob and cancellation signal',async t=>
   assert.equal(f.calls[0].blob,blob);assert.equal(f.calls[0].options.signal,controller.signal);
 });
 
+test('logged-in and API generation use identical instructions and room evidence', async t => {
+  let apiMessages;
+  const f = await fixture(t, { fetchImpl: async (_url, options) => {
+    apiMessages = JSON.parse(options.body).messages;
+    const reply = { action: 'reply', text: '那碗也得攒够一锅才开工', confidence: .9, scene: 'chat', respondsToSelf: false };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+  } });
+  const settings = normalizeSettings({ style: '口语短句', maxLength: 24, chat: { apiKey: 'local-test-only' } });
+  const events = [
+    { kind: 'speech', text: '一般会攒两顿的碗一起洗', at: 1_000 },
+    { kind: 'chat', text: '洗碗机也得等满', at: 2_000 },
+  ];
+  const room = { roomTitle: '主播下厨，边做边聊' };
+  await f.router.generate(settings, events, room);
+  const accountRequest = f.calls[0];
+  await f.router.command('ai-set-mode', { mode: 'api-local' });
+  await f.router.generate(settings, events, room);
+  assert.equal(apiMessages[0].content, accountRequest.instructions);
+  assert.deepEqual(apiMessages.slice(1), accountRequest.input);
+  assert.match(accountRequest.instructions, /24 个字符/);
+  const context = JSON.parse(accountRequest.input[0].content);
+  assert.equal(context.roomTitle, room.roomTitle);
+  assert.ok(!accountRequest.instructions.includes(room.roomTitle));
+  assert.equal(context.style, settings.style);
+  assert.deepEqual(context.events.map(event => event.text), events.map(event => event.text));
+  assert.doesNotMatch(JSON.stringify(accountRequest), /local-test-only/);
+});
+
 test('provider switch persists only its public selection and API mode retains key requirements',async t=>{
   const f=await fixture(t);
   await f.router.command('ai-set-mode',{mode:'api'});

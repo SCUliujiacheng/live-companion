@@ -40,7 +40,7 @@ async function fixture({failBoot=false,env={},argv=[]}={}){
     ipcMain:{handle:(name,fn)=>handles.set(name,fn),on:(name,fn)=>listeners.set(name,fn)},
     protocol:{registerSchemesAsPrivileged(){},handle(){}},net:{},session:{fromPartition:()=>makeSession()},safeStorage:{},shell:{openExternal:async()=>{}},
     powerSaveBlocker:{start:()=>1,stop(){}},Menu:{buildFromTemplate:x=>x,setApplicationMenu(){}},dialog:{showErrorBox:(...args)=>dialogs.push(args)},
-    readFile,join,resolve,relative,isAbsolute,fileURLToPath,pathToFileURL,URL,Response,Blob,Uint8Array,Map,Set,Promise,crypto,setTimeout,clearTimeout,process:{env,argv},
+    readFile,join,resolve,relative,isAbsolute,fileURLToPath,pathToFileURL,URL,Response,Blob,Uint8Array,Map,Set,Promise,crypto,AbortSignal,setTimeout,clearTimeout,process:{env,argv},
   });
   const source=(await readFile(new URL('../desktop/main.js',import.meta.url),'utf8')).replace(/^import[^\n]*\n/gm,'').replaceAll('import.meta.url',JSON.stringify(new URL('../desktop/main.js',import.meta.url).href));
   vm.runInContext(source,context);await new Promise(resolve=>setImmediate(resolve));
@@ -95,6 +95,38 @@ test('desktop main permits an exact room-bound send and ignores a mismatched res
   await Promise.resolve();assert.equal(complete,false);
   f.listeners.get('room-result')(f.roomEvent(),{requestId:request.requestId,result:{ok:true}});
   assert.equal((await pending).ok,true);
+});
+
+test('attach identifies the viewer privately and gives the model the public room title',async t=>{
+  const f=await fixture();t.after(f.finish);
+  const seen=[];
+  f.views[0].webContents.session.fetch=async(url,options)=>{
+    seen.push([url,options.credentials]);
+    const data=url.endsWith('/nav')?{isLogin:true,mid:123456,uname:'private account'}:{title:'周末决赛',area_name:'游戏赛事'};
+    return Response.json({code:0,data});
+  };
+  const binding=f.controller.dependencies.roomCommand('attach',{roomId:'123',sessionId:'session-one'});
+  await new Promise(resolve=>setImmediate(resolve));
+  const request=f.sent.findLast(x=>x.channel==='room-command').payload;
+  assert.equal(request.payload.viewerUid,'123456');
+  assert.equal(request.payload.nickname,'private account');
+  assert.deepEqual(seen,[['https://api.bilibili.com/x/web-interface/nav','include'],['https://api.live.bilibili.com/room/v1/Room/get_info?room_id=123','omit']]);
+  f.listeners.get('room-result')(f.roomEvent(),{requestId:request.requestId,result:{ok:true,title:'通用网页标题'}});
+  const result=await binding;
+  assert.equal(result.title,'游戏赛事 · 周末决赛');
+  assert.equal(JSON.stringify(result).includes('private account'),false);
+});
+
+test('anonymous Bilibili account response clears an obsolete login state',async t=>{
+  const f=await fixture();t.after(f.finish);
+  f.views[0].webContents.session.fetch=async()=>Response.json({code:-101,data:{isLogin:false}});
+  const binding=f.controller.dependencies.roomCommand('attach',{roomId:'123',sessionId:'session-one'});
+  await new Promise(resolve=>setImmediate(resolve));
+  const request=f.sent.findLast(x=>x.channel==='room-command').payload;
+  assert.equal(request.payload.viewerUid,'');
+  f.listeners.get('room-result')(f.roomEvent(),{requestId:request.requestId,result:{ok:true}});
+  await binding;
+  assert.equal(f.sent.findLast(x=>x.channel==='companion-room-status').payload.loggedIn,false);
 });
 
 test('desktop grants only its own single-use source capture and never general microphone permission',async t=>{

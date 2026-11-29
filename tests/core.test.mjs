@@ -123,6 +123,34 @@ test('a delayed old transcription cannot hide a fresh chat message', () => {
   assert.equal(p.canGenerate(NOW), true);
 });
 
+test('a wait consumes only events that were included in the request', () => {
+  const p = ready();
+  const requested = p.sequence;
+  p.addEvent({ id:'chat', kind:'chat', text:'这轮能赢吗', at:NOW + 1_000 });
+  assert.equal(p.consider({ ...reply(), action:'wait' }, NOW + 2_000, requested).ok, false);
+  assert.equal(p.canGenerate(NOW + 2_001), true);
+});
+
+test('repeated chat from different viewers stays visible without retriggering model calls', () => {
+  const p = ready();
+  p.addEvent({id:'chat1',kind:'chat',user:'甲',text:'赛程',at:NOW});
+  p.consider({...reply(),action:'wait'},NOW);
+  p.addEvent({id:'chat2',kind:'chat',user:'乙',text:'赛程',at:NOW+4000});
+  assert.equal(p.getContext(NOW+4000).filter(item=>item.text==='赛程').length,2);
+  assert.equal(p.canGenerate(NOW+4000),false);
+  p.addEvent({id:'chat3',kind:'chat',user:'丙',text:'刚才那个残局怎么赢的',at:NOW+4500});
+  assert.equal(p.canGenerate(NOW+4500),true);
+});
+
+test('a chat burst preserves recent speech within the bounded context', () => {
+  const p = ready();
+  for (let i=0;i<200;i++) p.addEvent({id:`chat-${i}`,kind:'chat',at:NOW+i,text:`第${i}条弹幕`});
+  const context = p.getContext(NOW + 200);
+  assert.equal(context.length, 100);
+  assert.ok(context.some(e=>e.kind==='speech'));
+  assert.equal(context.at(-1).id, 'chat-199');
+});
+
 test('full-width latin reply variants are still duplicates', () => {
   const p = ready();
   p.markSent('That is a good idea!', NOW);
