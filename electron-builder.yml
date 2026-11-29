@@ -1,0 +1,51 @@
+appId: io.github.sculiujiacheng.livecompanion
+productName: 直播搭子
+directories:
+  output: dist-desktop
+files:
+  - desktop/main.js
+  - desktop/controller.js
+  - desktop/capture-permission.js
+  - desktop/ai-router.js
+  - desktop/chatgpt-client.js
+  - desktop/local-speech.js
+  - desktop/local-speech-worker.js
+  - desktop/storage.js
+  - desktop/preload.cjs
+  - desktop/generated/room-preload.cjs
+  - desktop/ui/**
+  - extension/core/**
+  - extension/audio/**
+  - extension/icons/*.png
+  - extension/sidepanel.js
+  - extension/sidepanel.css
+  - LICENSE
+  - package.json
+  # This release targets Windows x64 only. ONNX ships other OS/arch binaries
+  # in its npm tarball; they are not runtime dependencies of these artifacts.
+  - '!node_modules/onnxruntime-node/bin/napi-v*/linux/**'
+  - '!node_modules/onnxruntime-node/bin/napi-v*/darwin/**'
+  - '!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**'
+asar: true
+asarUnpack:
+  - desktop/local-speech-worker.js
+  - node_modules/**
+compression: normal
+win:
+  icon: desktop/generated/app.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  signExecutable: false
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  runAfterFinish: true
+  artifactName: LiveCompanion-Setup-${version}-${arch}.${ext}
+portable:
+  artifactName: LiveCompanion-Portable-${version}-${arch}.${ext}
+publish: null

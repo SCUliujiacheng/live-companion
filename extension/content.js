@@ -67,8 +67,8 @@
     recent.set(dedupKey, now);
     if (recent.size > 500) recent.delete(recent.keys().next().value);
     for (const [text, at] of recentSelf) if (now - at > 30_000) recentSelf.delete(text);
-    const isSelf = recentSelf.has(parsed.text);
-    if (inFlight?.clicked && inFlight.text === parsed.text) inFlight.echo();
+    const isSelf = session.nickname ? parsed.user === session.nickname : recentSelf.has(parsed.text);
+    if (isSelf && inFlight?.clicked && inFlight.text === parsed.text) inFlight.echo();
     batch.push({ id: `dom-${crypto.randomUUID()}`, kind: isSelf ? 'self' : 'chat', text: parsed.text, user: parsed.user, at: now });
     if (batch.length > 100) batch.shift();
     if (!flushTimer) flushTimer = setTimeout(() => {
@@ -91,7 +91,8 @@
     if (!id || !validId(message.sessionId)) return { ok: false, error: '请打开有效的 B 站数字房间链接' };
     if (session?.id === message.sessionId && session.roomId === id) return { ok: true, roomId: id, title: document.title.slice(0, 200) };
     detach();
-    session = { id: message.sessionId, roomId: id };
+    const nickname = typeof message.nickname === 'string' ? message.nickname.trim().slice(0, 80) : '';
+    session = { id: message.sessionId, roomId: id, nickname };
     knownNodes = new WeakMap();
     recent = new Map();
     recentSelf = new Map();
@@ -152,8 +153,8 @@
     const composer = findComposer();
     if (!composer) return { ok: false, error: '无法唯一识别弹幕输入框和发送按钮，请检查登录状态或页面布局' };
     const { input, button } = composer;
-    if (readInput(input).trim() || document.activeElement === input) return { ok: false, error: '你正在输入弹幕，助手不会覆盖或插入文字' };
-    if (disabled(input) || input.readOnly || disabled(button)) return { ok: false, error: '网页暂不允许发送，请检查登录、禁言或冷却状态' };
+    if (readInput(input) !== '' || document.activeElement === input) return { ok: false, error: '你正在输入弹幕，助手不会覆盖或插入文字' };
+    if (disabled(input) || input.readOnly) return { ok: false, error: '网页暂不允许发送，请检查登录、禁言或冷却状态' };
     if (input.maxLength > 0 && text.length > input.maxLength) return { ok: false, error: '文字超过网页弹幕长度限制' };
 
     let timer;
@@ -173,7 +174,7 @@
     const operation = {
       text, clicked: false,
       echo: () => {
-        if (!readInput(input).trim() && session?.id === sessionId && roomId() === session.roomId) complete({ ok: true, confirmedBy: 'new-room-echo' });
+        if (!readInput(input).trim() && session?.id === sessionId && roomId() === session.roomId) complete({ ok: true, confirmedBy: session.nickname ? 'new-sender-and-text-echo' : 'new-text-echo' });
       },
       cancel: () => {
         clearDraft();
@@ -185,7 +186,7 @@
       writeInput(input, text);
       await new Promise(resolve => setTimeout(resolve, 80));
       if (finished) return await result;
-      if (sendGeneration !== cancelGeneration || !stillInRoom() || session?.id !== sessionId || !input.isConnected || !button.isConnected || readInput(input) !== text || document.activeElement === input || disabled(button)) {
+      if (sendGeneration !== cancelGeneration || !stillInRoom() || session?.id !== sessionId || !input.isConnected || !button.isConnected || readInput(input) !== text || document.activeElement === input || disabled(input) || input.readOnly || !visible(input) || !visible(button) || disabled(button)) {
         complete({ ok: false, error: '页面或输入状态已改变，已取消发送' });
       } else {
         // Once clicked, no retry is attempted even if the page response is lost.

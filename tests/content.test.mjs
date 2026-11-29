@@ -23,7 +23,7 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     });
     await page.addScriptTag({ content: await readFile(new URL('../extension/content.js', import.meta.url), 'utf8') });
     const command = message => page.evaluate(message => window.command(message), message);
-    assert.equal((await command({ type: 'attach', sessionId: 'one' })).roomId, '12345');
+    assert.equal((await command({ type: 'attach', sessionId: 'one', nickname: '自己' })).roomId, '12345');
     await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => window.emitted.length), 0);
     await page.evaluate(() => { window.addChat('观众A', '聊到哪里啦', 'new-one'); window.addChat('观众A', '聊到哪里啦', 'new-one'); });
@@ -32,6 +32,12 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     assert.equal(events.length, 1);
     assert.equal(events[0].text, '聊到哪里啦');
     assert.equal(events[0].user, '观众A');
+
+    const draft = page.locator('textarea');
+    await draft.fill('  ');
+    await draft.evaluate(element => element.blur());
+    assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'whitespace', text: '不要覆盖' })).ok, false);
+    assert.equal(await draft.inputValue(), '  ', 'whitespace typed by the viewer is a draft too');
 
     await page.locator('textarea').fill('用户还没写完');
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'busy', text: '不能覆盖' })).ok, false);
@@ -55,14 +61,35 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     assert.equal(await page.evaluate(() => window.clickCount), 0);
     await page.locator('textarea').fill('');
     await page.locator('textarea').evaluate(element => element.blur());
+    await draft.evaluate(element => element.addEventListener('input', () => { element.readOnly = true; }, { once: true }));
+    assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'just-muted', text: '不应发出' })).ok, false);
+    assert.equal(await page.evaluate(() => window.clickCount), 0, 'a composer locked during editing must not submit');
+    assert.equal(await draft.inputValue(), '');
+
+    await draft.evaluate(element => {
+      element.readOnly = false;
+      const button = document.querySelector('.send-button');
+      button.disabled = true;
+      element.addEventListener('input', () => { button.disabled = !element.value.trim(); });
+    });
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'send-one', text: '接个话' })).ok, true);
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'send-one', text: '接个话' })).ok, false);
     assert.equal(await page.evaluate(() => window.clickCount), 1);
 
-    await page.evaluate(() => { window.suppressEcho = true; });
+    await page.evaluate(() => {
+      window.suppressEcho = true;
+      document.querySelector('.send-button').addEventListener('click', () => {
+        const input = document.querySelector('textarea');
+        const text = input.value;
+        input.value = '';
+        window.addChat('别的观众', text);
+      }, { once: true });
+    });
     const uncertain = await command({ type: 'send', sessionId: 'one', messageId: 'no-echo', text: '没有回声的测试' });
     assert.equal(uncertain.ok, false);
-    assert.equal(uncertain.uncertain, true);
+    assert.equal(uncertain.uncertain, true, 'a different viewer posting identical text cannot confirm our send');
+    const otherEcho = await page.evaluate(() => window.emitted.flatMap(message => message.events ?? []).find(event => event.user === '别的观众'));
+    assert.equal(otherEcho?.kind, 'chat');
     assert.equal(await page.evaluate(() => window.clickCount), 2);
     await page.evaluate(() => history.pushState({}, '', '/54321'));
     assert.equal((await command({ type: 'send', sessionId: 'one', messageId: 'wrong-room', text: '不应发出' })).ok, false);

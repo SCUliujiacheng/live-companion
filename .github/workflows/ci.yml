@@ -1,20 +1,28 @@
-name: Test extension
+name: Verify and build
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/wip/windows-desktop' && !contains(github.event.head_commit.message, '[windows-preview]') }}
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install browser test tools
+          cache: npm
+      - name: Install locked dependencies and browser test tools
         run: |
-          npm install --no-save --package-lock=false playwright
+          npm ci
           npx playwright install --with-deps chromium
       - name: Native and browser fixture tests
         run: npm test
@@ -23,9 +31,110 @@ jobs:
           npm run check
           node scripts/browser-smoke.mjs
           node scripts/config-smoke.mjs
+          npm audit --omit=dev --audit-level=moderate
       - name: Build distribution ZIPs
         run: npm run package
       - uses: actions/upload-artifact@v4
         with:
           name: extension-packages
           path: dist/*.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-verification
+          path: output/playwright/
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run desktop:build
+      - name: Native Electron source audio isolation
+        id: audio
+        continue-on-error: true
+        run: node scripts/desktop-audio-smoke.mjs
+      - name: Native Electron automatic send and pause cancellation fixture
+        id: integration
+        continue-on-error: true
+        run: node scripts/desktop-integration-smoke.mjs
+      - name: Real Chinese Whisper, cancellation, and offline restart
+        id: speech
+        continue-on-error: true
+        run: node scripts/desktop-local-speech-smoke.mjs --directory "${{ runner.temp }}/speech-cache"
+      - name: Replay Mandarin and danmaku through the Windows app with one chat API key
+        run: node scripts/desktop-mandarin-room-smoke.mjs "${{ runner.temp }}/speech-cache"
+      - name: Build Windows installer and portable application
+        run: npm run desktop:dist
+      - name: Installed and portable application lifecycle and packaged Whisper
+        run: node scripts/windows-package-smoke.mjs --directory "${{ runner.temp }}/speech-cache"
+      - name: Require every native acceptance check
+        shell: pwsh
+        run: |
+          if ('${{ steps.audio.outcome }}' -ne 'success' -or '${{ steps.integration.outcome }}' -ne 'success' -or '${{ steps.speech.outcome }}' -ne 'success') {
+            throw 'A required native acceptance check failed. No release may be published.'
+          }
+      - name: Hash acceptance packages
+        shell: pwsh
+        run: |
+          Get-ChildItem dist-desktop/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Add-Content dist-desktop/SHA256SUMS.txt
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-applications
+          path: |
+            dist-desktop/*.exe
+            dist-desktop/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-verification
+          path: output/
+  preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/wip/windows-desktop' && contains(github.event.head_commit.message, '[windows-preview]')
+    needs: [verify, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-applications
+          path: release-assets
+      - name: Publish verified Windows acceptance preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v0.2.0-preview.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" release-assets/* --target "$GITHUB_SHA" --prerelease --title "Windows 0.2.0 acceptance preview ${GITHUB_RUN_NUMBER}" --notes-file docs/WINDOWS-PREVIEW-NOTES.md
+
+  windows-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[windows-release]')
+    needs: [verify, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-applications
+          path: release-assets
+      - name: Publish the tested Windows packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          gh release create "v$VERSION" release-assets/* --target "$GITHUB_SHA" --latest --title "直播搭子 $VERSION · Windows x64" --notes-file docs/WINDOWS-RELEASE.md
