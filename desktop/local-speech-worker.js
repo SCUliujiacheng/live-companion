@@ -1,4 +1,4 @@
-import { parentPort, workerData } from 'node:worker_threads';
+import { MessageChannel, parentPort, workerData } from 'node:worker_threads';
 import { mkdir, readFile, writeFile, stat, rename, open } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -70,6 +70,21 @@ if (parentPort) {
       return hash.digest('hex') === expectedHash;
     } catch { return false; }
   }
+  async function downloadBody(name) {
+    if (workerData.relayDownloads) {
+      const { port1, port2 } = new MessageChannel();
+      return new Promise((resolve, reject) => {
+        port1.once('message', ({ body }) => {
+          port1.close();
+          if (body) resolve(body); else reject(new Error('download'));
+        });
+        parentPort.postMessage({ type: 'model-file', name, port: port2 }, [port2]);
+      });
+    }
+    const response = await fetch(`https://huggingface.co/${model.id}/resolve/${model.revision}/${name}`, { signal: AbortSignal.timeout(5 * 60_000) });
+    if (!response.ok || !response.body) throw new Error('download');
+    return response.body;
+  }
   async function obtainFiles(allowDownload) {
     let loaded = 0;
     for (const [name, size, expectedHash] of model.files) {
@@ -78,13 +93,12 @@ if (parentPort) {
       if (!allowDownload) throw Object.assign(new Error(), { code: 'cache' });
       progress('downloading', loaded, true);
       await mkdir(dirname(path), { recursive: true });
-      const response = await fetch(`https://huggingface.co/${model.id}/resolve/${model.revision}/${name}`, { signal: AbortSignal.timeout(5 * 60_000) });
-      if (!response.ok || !response.body) throw Object.assign(new Error(), { code: 'download' });
+      const body = await downloadBody(name);
       const file = await open(`${path}.partial`, 'w');
       const hash = createHash('sha256');
       let received = 0;
       try {
-        for await (const chunk of response.body) {
+        for await (const chunk of body) {
           received += chunk.byteLength;
           if (received > size) throw new Error();
           hash.update(chunk);
