@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { MessageChannel } from 'node:worker_threads';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, resolve } from 'node:path';
@@ -14,11 +15,11 @@ class FakeWorker extends EventEmitter {
   reply(message) { this.emit('message', message); }
   async terminate() { this.terminated = true; return 0; }
 }
-async function fixture(t, cached = false) {
+async function fixture(t, cached = false, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'live-companion-speech-test-'));
   if (cached) await writeFile(join(directory, 'ready.json'), JSON.stringify(LOCAL_SPEECH_MODEL));
   const workers = [], changes = [];
-  const speech = createLocalSpeech({ directory, onChange: state => changes.push(state), workerFactory: () => { const worker = new FakeWorker(); workers.push(worker); return worker; } });
+  const speech = createLocalSpeech({ directory, ...options, onChange: state => changes.push(state), workerFactory: () => { const worker = new FakeWorker(); workers.push(worker); return worker; } });
   t.after(async () => {
     await speech.close();
     assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
@@ -39,6 +40,49 @@ async function ready(f) {
   return worker;
 }
 const audio = () => encodeWav(new Float32Array(16_000).fill(0.1), 16_000);
+
+function askForModelFile(worker, name) {
+  const { port1, port2 } = new MessageChannel();
+  const reply = once(port1, 'message');
+  worker.reply({ type: 'model-file', name, port: port2 });
+  return reply.then(([message]) => { port1.close(); return message; });
+}
+
+test('model transport streams only pinned files during explicit download and closes with the app', async t => {
+  const requests = [];
+  const f = await fixture(t, false, { fetchModel: async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith('/config.json')) return new Response('test content');
+    await once(options.signal, 'abort');
+    throw new Error('cancelled');
+  } });
+  const { promise, worker } = await preparing(f);
+  const invalid = await askForModelFile(worker, '../settings.json');
+  assert.equal(invalid.error, true);
+  assert.equal(requests.length, 0);
+  const { body } = await askForModelFile(worker, 'config.json');
+  assert.equal(await new Response(body).text(), 'test content');
+  assert.equal(requests[0].url, `https://huggingface.co/${LOCAL_SPEECH_MODEL.id}/resolve/${LOCAL_SPEECH_MODEL.revision}/config.json`);
+  assert.equal(requests[0].options.credentials, 'omit');
+  const pending = askForModelFile(worker, 'tokenizer.json');
+  const rejection = assert.rejects(promise, { name: 'AbortError' });
+  await f.speech.close();
+  await rejection;
+  assert.equal((await pending).error, true);
+  assert.equal(requests[1].options.signal.aborted, true);
+});
+
+test('offline cache loading never opens the model transport', async t => {
+  let calls = 0;
+  const f = await fixture(t, true, { fetchModel: async () => { calls++; } });
+  const job = f.speech.transcribe(audio());
+  const rejected = assert.rejects(job, { name: 'AbortError' });
+  while (!f.workers[0]?.messages.length) await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await askForModelFile(f.workers[0], 'config.json')).error, true);
+  assert.equal(calls, 0);
+  await f.speech.close();
+  await rejected;
+});
 
 test('first transcription cannot silently download a model; prepare is explicit and shared', async t => {
   const f = await fixture(t);

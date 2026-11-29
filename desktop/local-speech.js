@@ -31,9 +31,14 @@ const aborted = () => Object.assign(new Error('本地语音处理已取消'), { 
 /** No model downloads occur on construction or first transcription. prepare()
  * is the explicit download action. Cached transcription loads offline lazily.
  * workerFactory is a test seam; production always uses the bundled worker. */
-export function createLocalSpeech({ directory, onChange = () => {}, workerFactory } = {}) {
+export function createLocalSpeech({ directory, onChange = () => {}, workerFactory, fetchModel } = {}) {
   if (typeof directory !== 'string' || !isAbsolute(directory)) throw new TypeError('本地语音缓存目录必须是绝对路径');
   let worker = null, serial = 0, closed = false, preparing = null;
+  const modelFetch = fetchModel ?? (process.type === 'browser' ? async (url, options) => {
+    const { session } = await import('electron');
+    return session.fromPartition('speech-download', { cache: false }).fetch(url, options);
+  } : null);
+  let downloadController;
   const pending = new Map();
   let state = { status: 'idle', cached: false, progress: 0, busy: false, model: 'Whisper base · 本地中文识别', downloadBytes: DOWNLOAD_BYTES,
     message: '首次使用请点击“准备本地识别”，下载约 81 MB 模型；之后可离线识别。', error: '' };
@@ -57,6 +62,7 @@ export function createLocalSpeech({ directory, onChange = () => {}, workerFactor
     if (error) request.reject(error); else request.resolve(value);
   }
   function failed(code = 'load') {
+    downloadController?.abort();
     const error = new Error(MESSAGES[code] || MESSAGES.load);
     for (const id of [...pending.keys()]) settle(id, error);
     const old = worker;worker = null;
@@ -66,10 +72,17 @@ export function createLocalSpeech({ directory, onChange = () => {}, workerFactor
   function ensureWorker() {
     if (worker) return worker;
     const path = fileURLToPath(new URL('./local-speech-worker.js', import.meta.url)).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
-    const created = workerFactory ? workerFactory({ directory, model: LOCAL_SPEECH_MODEL }) : new Worker(path, { workerData: { directory, model: LOCAL_SPEECH_MODEL } });
+    const workerData = { directory, model: LOCAL_SPEECH_MODEL, relayDownloads: Boolean(modelFetch) };
+    const created = workerFactory ? workerFactory(workerData) : new Worker(path, { workerData });
     worker = created;
     created.on('message', message => {
       if (closed || worker !== created || !message) return;
+      if (message.type === 'model-file') {
+        // The trusted model worker writes and verifies the file. Only its
+        // explicit prepare operation may request a pinned file over Chromium.
+        void serveModelFile(message);
+        return;
+      }
       if (message.type === 'progress' && preparing) {
         const status = message.status === 'downloading' ? 'downloading' : 'loading';
         publish({ status, progress: Math.max(0, Math.min(100, Number(message.progress) || 0)), message: status === 'downloading' ? '正在下载本地语音模型，请稍候。' : '正在加载本地语音模型，请稍候。' });
@@ -87,6 +100,21 @@ export function createLocalSpeech({ directory, onChange = () => {}, workerFactor
     created.on('error', () => { if (!closed && worker === created) failed(); });
     created.on('exit', () => { if (!closed && worker === created) failed(); });
     return created;
+  }
+  async function serveModelFile({ name, port }) {
+    if (!port) return;
+    try {
+      if (!downloadController || !modelFetch || !LOCAL_SPEECH_MODEL.files.some(([file]) => file === name)) throw new Error();
+      const signal = AbortSignal.any([downloadController.signal, AbortSignal.timeout(5 * 60_000)]);
+      const base = `https://huggingface.co/${LOCAL_SPEECH_MODEL.id}/resolve/${LOCAL_SPEECH_MODEL.revision}`;
+      const response = await modelFetch(`${base}/${name}`, { signal, credentials: 'omit' });
+      if (!response.ok || !response.body) throw new Error();
+      port.postMessage({ body: response.body }, [response.body]);
+    } catch {
+      port.postMessage({ error: true });
+    } finally {
+      port.close();
+    }
   }
   function request(kind, payload, { signal, transfer = [] } = {}) {
     if (closed || signal?.aborted) return Promise.reject(aborted());
@@ -117,6 +145,7 @@ export function createLocalSpeech({ directory, onChange = () => {}, workerFactor
       publish({ status: state.cached ? 'loading' : 'downloading', error: '', progress: state.cached ? 100 : 0,
         message: state.cached ? '正在加载本地语音模型，请稍候。' : '正在下载约 81 MB 本地语音模型，请稍候。' });
       try {
+        if (allowDownload) downloadController = new AbortController();
         await request('prepare', { allowDownload });
         if (closed) throw aborted();
         publish({ status: 'ready', cached: true, progress: 100, error: '', message: '本地语音识别已就绪，声音不会上传。' });
@@ -124,6 +153,9 @@ export function createLocalSpeech({ directory, onChange = () => {}, workerFactor
       } catch (error) {
         if (!closed) publish({ status: 'error', cached: error.code === 'cache' ? false : state.cached, error: error.message, message: error.message });
         throw error;
+      } finally {
+        downloadController?.abort();
+        downloadController = null;
       }
     })();
     preparing = operation;
@@ -162,6 +194,7 @@ export function createLocalSpeech({ directory, onChange = () => {}, workerFactor
       if (closed) return;
       publish({ status: 'closed', busy: false, message: '本地语音识别已关闭。', error: '' });
       closed = true;
+      downloadController?.abort();
       for (const id of [...pending.keys()]) settle(id, aborted());
       const old = worker;worker = null;
       await old?.terminate().catch(() => {});

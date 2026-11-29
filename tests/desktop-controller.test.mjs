@@ -201,3 +201,20 @@ test('desktop failed audio shutdown is reported without leaking transport detail
   const h=await started(t,{captureStop:async()=>{throw Error('private-audio-key audio device failed');}});
   const result=await h.controller.command('stop');assert.equal(result.ok,false);assert.match(result.error,/audio device failed/);assert.doesNotMatch(result.error,/private-audio-key/);
 });
+
+test('settings connection tests use the same isolated fetch as live API calls', async t => {
+  t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected default network'); });
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push([url, options.method]);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.credentials, 'omit');
+    const data = options.method === 'GET'
+      ? {data:[{id:'gpt-4o-mini-transcribe'}]} : {choices:[{message:{content:'OK'}}]};
+    return Response.json(data);
+  };
+  const h = harness({fetchImpl});
+  assert.equal((await h.controller.command('test-api',{kind:'chat'})).ok,true);
+  assert.equal((await h.controller.command('test-api',{kind:'transcription'})).ok,true);
+  assert.deepEqual(calls.map(([url]) => new URL(url).pathname), ['/v1/chat/completions','/v1/models']);
+});

@@ -7,12 +7,12 @@ import {normalizeSettings} from '../extension/core/settings.js';
 
 // Provider choice is desktop-specific. The shared extension/API settings and
 // conversation policy stay independent of account-based authentication.
-export function createAIRouter({directory,encryption,openExternal,onChange=()=>{},chatgpt:providedChatGPT,speech:providedSpeech}) {
+export function createAIRouter({directory,encryption,openExternal,fetchImpl,onChange=()=>{},chatgpt:providedChatGPT,speech:providedSpeech}) {
   const file=join(directory,'ai-settings.json');
   let config={mode:'chatgpt-local',chatgptModel:''},saving=false,closed=false;
   let catalogAttempt=null,modelOperation=null;
   const notify=()=>{if(!closed)void getState().then(onChange).catch(()=>{});};
-  const chatgpt=providedChatGPT||createChatGPTClient({directory:join(directory,'chatgpt'),encryption,openExternal,onChange:accountChanged});
+  const chatgpt=providedChatGPT||createChatGPTClient({directory:join(directory,'chatgpt'),encryption,openExternal,fetchImpl,onChange:accountChanged});
   const speech=providedSpeech||createLocalSpeech({directory:join(directory,'speech'),onChange:notify});
   const ready=readFile(file,'utf8').then(raw=>{
     const saved=JSON.parse(raw);config={mode:['api','api-local'].includes(saved.mode)?saved.mode:'chatgpt-local',chatgptModel:typeof saved.chatgptModel==='string'?saved.chatgptModel.slice(0,200):''};
@@ -79,7 +79,7 @@ export function createAIRouter({directory,encryption,openExternal,onChange=()=>{
   }
   async function generate(settings,events,options={}){
     await ready;
-    if(config.mode!=='chatgpt-local')return generateReply(settings,events,options);
+    if(config.mode!=='chatgpt-local')return generateReply(settings,events,{...options,fetchImpl});
     const normalized=normalizeSettings(settings);
     const context=(Array.isArray(events)?events:[]).slice(-80).map(event=>({
       kind:['speech','chat','self'].includes(event.kind)?event.kind:'chat',
@@ -93,7 +93,7 @@ export function createAIRouter({directory,encryption,openExternal,onChange=()=>{
   }
   async function transcribe(settings,blob,options={}){
     await ready;
-    return config.mode==='api'?transcribeAudio(settings,blob,options):speech.transcribe(blob,options);
+    return config.mode==='api'?transcribeAudio(settings,blob,{...options,fetchImpl}):speech.transcribe(blob,options);
   }
   async function command(type,payload={}){
     await ready;

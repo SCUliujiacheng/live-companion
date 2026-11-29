@@ -75,7 +75,7 @@ jobs:
       - name: Build Windows installer and portable application
         run: npm run desktop:dist
       - name: Installed and portable application lifecycle and packaged Whisper
-        run: node scripts/windows-package-smoke.mjs --directory "${{ runner.temp }}/speech-cache"
+        run: node scripts/windows-package-smoke.mjs --directory "${{ runner.temp }}/packaged-speech-cache"
       - name: Require every native acceptance check
         shell: pwsh
         run: |

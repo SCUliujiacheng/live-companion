@@ -123,8 +123,12 @@ async function boot(){
   win.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   liveView=new WebContentsView({webPreferences:{preload:join(root,'desktop/generated/room-preload.cjs'),session:roomSession,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false,spellcheck:false}});
   win.contentView.addChildView(liveView);layout();
-  aiRouter=createAIRouter({directory:app.getPath('userData'),encryption:safeStorage,openExternal:url=>shell.openExternal(url),onChange:state=>sendUI('companion-ai-state',state)});
-  controller=new DesktopController({...store,roomCommand,captureStart,captureStop,emit,
+  // Use Windows' proxy and certificate settings for AI requests in a session
+  // with no persistent cookie store and no Bilibili renderer attached.
+  const providerSession=session.fromPartition('companion-ai-network');
+  const fetchImpl=(url,options)=>providerSession.fetch(url,{...options,credentials:'omit',redirect:'error',cache:'no-store'});
+  aiRouter=createAIRouter({fetchImpl,directory:app.getPath('userData'),encryption:safeStorage,openExternal:url=>shell.openExternal(url),onChange:state=>sendUI('companion-ai-state',state)});
+  controller=new DesktopController({...store,fetchImpl,roomCommand,captureStart,captureStop,emit,
     generate:aiRouter.generate,transcribe:aiRouter.transcribe,validateProviders:aiRouter.ensureReady});
   ipcMain.handle('companion-version',event=>{if(!isUI(event))throw new Error('消息来源无效');return app.getVersion();});
   ipcMain.handle('companion-command',async(event,{type,payload={}}={})=>{
