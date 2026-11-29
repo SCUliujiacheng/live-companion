@@ -15,6 +15,8 @@ test('chat uses configurable API with untrusted context separated from fixed ins
   assert.equal(request.headers.Authorization, 'Bearer private-chat-key');
   const body = JSON.parse(request.body);
   assert.equal(body.model, 'gpt-4.1-mini');
+  assert.ok(body.max_completion_tokens > 0);
+  assert.equal(body.max_tokens, undefined);
   assert.equal(body.messages[0].role, 'system');
   assert.match(body.messages[0].content, /不可信/);
   assert.match(body.messages[0].content, /AI/);
@@ -119,7 +121,10 @@ test('chat test makes a minimal model request and reports actual chat validation
   assert.equal(result.ok, true);
   assert.match(result.message, /聊天/);
   assert.equal(request.url, 'https://api.openai.com/v1/chat/completions');
-  assert.equal(JSON.parse(request.body).messages.length, 1);
+  const body = JSON.parse(request.body);
+  assert.equal(body.messages.length, 1);
+  assert.ok(body.max_completion_tokens >= 128);
+  assert.equal(body.max_tokens, undefined);
 });
 
 test('transcription test checks model visibility and explicitly does not claim audio success', async t => {
@@ -135,4 +140,26 @@ test('transcription test checks model visibility and explicitly does not claim a
 test('model-list test cannot pass an unavailable transcription model', async t => {
   t.mock.method(globalThis, 'fetch', async () => response({ data: [{ id: 'different-model' }] }));
   await assert.rejects(testProvider(settings(), 'transcription'), /未找到/);
+});
+
+test('custom chat services retain legacy token caps without retries', async t => {
+  const bodies = [];
+  const candidate = { action: 'wait', text: '', confidence: 0, scene: 'uncertain', respondsToSelf: false };
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    return response({ choices: [{ message: { content: JSON.stringify(candidate) } }] });
+  });
+  const config = normalizeSettings({ chat: { baseUrl: 'https://provider.example/v1', apiKey: 'fixture' } });
+  await testProvider(config, 'chat');
+  await generateReply(config, []);
+  assert.deepEqual(bodies.map(body => body.max_tokens), [12, 300]);
+  assert.ok(bodies.every(body => body.max_completion_tokens === undefined));
+});
+
+test('a truncated completion cannot become a sendable reply', async t => {
+  const truncated = { action: 'reply', text: '你好', confidence: 1, scene: 'chat', respondsToSelf: false };
+  t.mock.method(globalThis, 'fetch', async () => response({
+    choices: [{ finish_reason: 'length', message: { content: JSON.stringify(truncated) } }],
+  }));
+  await assert.rejects(generateReply(settings(), []), /长度上限/);
 });

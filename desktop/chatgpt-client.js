@@ -5,8 +5,9 @@
 // URL is ever returned to a renderer, state listener, or application log.
 import { createServer } from 'node:http';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, rm, copyFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { constants } from 'node:fs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 const ISSUER = 'https://auth.openai.com';
@@ -89,7 +90,7 @@ export function createChatGPTClient({ directory, encryption, openExternal, onCha
   const label = account => `${account.email || account.name || 'ChatGPT 账号'} · ${account.id.slice(0, 6)}`;
   const snapshot = () => {
     const account = selected();
-    return { connected: connected(account), sharing: connected(account) && account.scopes.includes(SHARING), account: account ? label(account) : '', models: models.map(model => ({ ...model })), signingIn: Boolean(attempt || signInStarting), error: errorMessage || loadError,
+    return { connected: connected(account), sharing: connected(account) && account.scopes.includes(SHARING), account: account ? label(account) : '', models: models.map(model => ({ ...model })), signingIn: Boolean(attempt || signInStarting), error: errorMessage || loadError, needsReset: Boolean(loadError) && canEncrypt(),
       activeAccountId: activeId, accounts: accounts.map(item => ({ id: item.id, label: label(item), connected: connected(item) })) };
   };
   const notify = () => { try { Promise.resolve(onChange(snapshot())).catch(() => {}); } catch { /* A closed UI cannot affect authentication. */ } };
@@ -133,7 +134,7 @@ export function createChatGPTClient({ directory, encryption, openExternal, onCha
       retryRegistration = registration;
       accounts = values; activeId = accounts.some(item => item.id === saved.activeId) ? saved.activeId : accounts[0]?.id || null;
     } catch (error) {
-      if (error.code !== 'ENOENT') loadError = '保存的 ChatGPT 登录无法读取或解密，请退出此登录后重新授权';
+      if (error.code !== 'ENOENT') loadError = canEncrypt() ? '保存的 ChatGPT 登录无法读取或解密，请重置本机登录后重新授权' : '系统凭据加密不可用，请检查 Windows 用户账号后重新打开软件';
     }
   })();
 
@@ -368,6 +369,17 @@ export function createChatGPTClient({ directory, encryption, openExternal, onCha
   async function signOut() {
     await ready; ensureOpen(); if (signingOut) throw failure('正在退出 ChatGPT 登录，请稍候');
     signingOut = true; generation++; stopAttempt(attempt, true); abortRequests(); models = []; notify();
+    if (loadError) {
+      try {
+        requireEncryption();
+        await copyFile(path, path + '.backup-' + randomUUID(), constants.COPYFILE_EXCL);
+        await persist([], null, () => !closed, null);
+        accounts = []; activeId = null; retryRegistration = null; loadError = '';
+        errorMessage = '已备份旧登录文件。请重新登录，如需撤销旧授权可在 ChatGPT 设置中断开此应用';
+      } catch (error) { throw safe(error, '无法备份并重置本机登录，请检查存储空间与权限'); }
+      finally { signingOut = false; notify(); }
+      return { ok: true, revoked: false, state: snapshot() };
+    }
     const account = selected(); let revoked = !account?.refreshToken;
     try {
       if (account?.refreshToken) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
@@ -316,4 +316,24 @@ test('switching accounts during refresh cannot restore or use a late token from 
   await f.client.close(); f.client = f.make(); assert.equal((await f.client.getState()).activeAccountId, first);
   const saved = JSON.parse(await readFile(join(f.directory, 'chatgpt-auth.json'), 'utf8'));
   assert.equal(f.encryption.decryptString(Buffer.from(saved.encryptedAccounts, 'base64')).includes('late-rotated'), false);
+});
+
+test('an unreadable login can be reset from the disconnected state without losing the original file', async t => {
+  const f = await fixture(t);
+  await f.signIn();
+  await f.client.close();
+  const file = join(f.directory, 'chatgpt-auth.json');
+  const damaged = 'truncated encrypted login file';
+  await writeFile(file, damaged);
+  f.client = f.make();
+  assert.equal((await f.client.getState()).connected, false);
+  assert.equal((await f.client.getState()).needsReset, true);
+  await assert.rejects(f.client.signIn(), /重置/);
+  const reset = await f.client.signOut();
+  assert.equal(reset.revoked, false);
+  assert.equal(reset.state.needsReset, false);
+  const backup = (await readdir(f.directory)).find(name => name.startsWith('chatgpt-auth.json.backup-'));
+  assert.equal(await readFile(join(f.directory, backup), 'utf8'), damaged);
+  await f.signIn();
+  assert.equal((await f.client.getState()).sharing, true);
 });
