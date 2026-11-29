@@ -74,9 +74,11 @@ async function loginFixture(t,{modelsFail=false,modelsEmpty=false,sharing=true}=
   let authorize,modelCalls=0;
   const changes=[],remoteFetch=globalThis.fetch;
   const controls={modelsFail,modelsEmpty,sharing};
-  t.mock.method(globalThis,'fetch',async(url,init)=>{
+  t.mock.method(globalThis,'fetch',()=>{ throw new Error('Desktop request bypassed its session'); });
+  const fetchImpl=async(url,init)=>{
     const address=String(url);
-    if(address.startsWith('http://127.0.0.1:'))return remoteFetch(url,init);
+    assert.equal(init.credentials,'omit');
+    assert.equal(init.redirect,'error');
     const json=value=>new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
     if(address.endsWith('/.well-known/jwks.json'))return json({keys:[jwk]});
     if(address.endsWith('/oauth/token')){
@@ -91,8 +93,8 @@ async function loginFixture(t,{modelsFail=false,modelsEmpty=false,sharing=true}=
       return json({models:controls.modelsEmpty?[]:[{slug:'callback-mini',display_name:'Callback model',visibility:'list'}]});
     }
     throw new Error(`Unexpected network request: ${address}`);
-  });
-  const f=await fixture(t,{chatgpt:undefined,encryption:{isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:data=>data.toString()},
+  };
+  const f=await fixture(t,{fetchImpl,chatgpt:undefined,encryption:{isEncryptionAvailable:()=>true,encryptString:text=>Buffer.from(text),decryptString:data=>data.toString()},
     openExternal:async url=>{authorize=new URL(url);},onChange:state=>changes.push(state)});
   await f.router.command('chatgpt-sign-in',{enableSharing:true});
   assert.equal((await f.router.getState()).chatgpt.connected,false,'opening a browser is not login completion');
@@ -132,14 +134,15 @@ test('login without plan-sharing permission does not fetch models or require an 
 });
 
 test('API route uses configured chat and speech endpoints without ChatGPT or local speech',async t=>{
-  const f=await fixture(t),requests=[];
-  f.state.connected=false;f.speechState.cached=false;f.speechState.status='idle';
-  t.mock.method(globalThis,'fetch',async(url,init)=>{
+  const requests=[];
+  t.mock.method(globalThis,'fetch',()=>{ throw new Error('Desktop API bypassed its session'); });
+  const f=await fixture(t,{fetchImpl:async(url,init)=>{
     requests.push({url,init});
     return new Response(JSON.stringify(String(url).endsWith('/chat/completions')?
       {choices:[{message:{content:JSON.stringify({action:'wait',text:'',reason:'听主播说',scene:'chat',respondsToSelf:false,confidence:.8})}}]}:
       {text:'来自自选 API 的转写'}),{headers:{'Content-Type':'application/json'}});
-  });
+  }});
+  f.state.connected=false;f.speechState.cached=false;f.speechState.status='idle';
   const settings=normalizeSettings({chat:{baseUrl:'https://chat.example/v1',apiKey:'synthetic-chat-key',model:'chat-model'},
     transcription:{baseUrl:'https://speech.example/v1',apiKey:'synthetic-speech-key',model:'speech-model'}});
   await f.router.command('ai-set-mode',{mode:'api'});

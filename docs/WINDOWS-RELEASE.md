@@ -1,4 +1,4 @@
-此版本修复了 Windows 使用系统代理时首次下载本地识音模型超时的问题。
+此版本修复了 Windows 使用系统代理时首次下载本地识音模型超时的问题。ChatGPT 与自填 API 也使用独立的 Chromium 网络会话，遵循系统代理。
 
 下载 `LiveCompanion-Setup-0.2.2-x64.exe` 安装到当前 Windows 用户，或运行 `LiveCompanion-Portable-0.2.2-x64.exe`。安装包未签名，`SHA256SUMS.txt` 提供文件校验值。
 

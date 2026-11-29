@@ -33,11 +33,11 @@ function normalizeRoom(room){
  * `state` contains display data only; keys are returned only by get-state.
  */
 export class DesktopController {
-  constructor({loadSettings,saveSettings,clearSettings,roomCommand,captureStart,captureStop,emit,generate=generateReply,transcribe=transcribeAudio,validateProviders,now=Date.now}){
+  constructor({loadSettings,saveSettings,clearSettings,roomCommand,captureStart,captureStop,emit,generate=generateReply,transcribe=transcribeAudio,validateProviders,fetchImpl,now=Date.now}){
     for(const [name,fn] of Object.entries({loadSettings,saveSettings,clearSettings,roomCommand,captureStart,captureStop,emit,generate,transcribe,now})){
       if(typeof fn!=='function')throw new TypeError(`DesktopController requires ${name}`);
     }
-    Object.assign(this,{loadSettings,saveSettings,clearSettings,roomCommand,captureStart,captureStop,emit,generate,transcribe,now});
+    Object.assign(this,{loadSettings,saveSettings,clearSettings,roomCommand,captureStart,captureStop,emit,generate,transcribe,fetchImpl,now});
     this.validateProviders=validateProviders||((settings)=>{if(!settings.chat.apiKey||!settings.transcription.apiKey)throw new Error('请填写聊天和语音转写 API Key');});
     this.settings=normalizeSettings(DEFAULT_SETTINGS);this.room=null;this.state=initialState(null);
     this.session=null;this.engine=null;this.starting=false;this.stopping=null;this.settingsBusy=false;
@@ -231,7 +231,7 @@ export class DesktopController {
         }
         case 'test-api':{
           if(this.session||this.starting||this.stopping||this.settingsBusy)throw new Error('请先停止监听，再测试 API');this.settingsBusy=true;
-          try{await this.ready;if(this.loadError)throw new Error(this.loadError);return await testProvider(this.settings,payload.kind==='transcription'?'transcription':'chat');}
+          try{await this.ready;if(this.loadError)throw new Error(this.loadError);return await testProvider(this.settings,payload.kind==='transcription'?'transcription':'chat',{fetchImpl:this.fetchImpl});}
           finally{this.settingsBusy=false;}
         }
         case 'pause':case 'cancel':case 'singing':{

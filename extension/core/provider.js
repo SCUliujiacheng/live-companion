@@ -17,7 +17,7 @@ function providerError(status) {
   return new Error(`API 返回 ${status}。${details[status] || '服务暂时无法完成请求。'}`);
 }
 
-async function requestJSON(config, path, options, { signal, timeoutMs = CHAT_TIMEOUT_MS } = {}) {
+async function requestJSON(config, path, options, { signal, fetchImpl = globalThis.fetch, timeoutMs = CHAT_TIMEOUT_MS } = {}) {
   if (!config.apiKey) throw new Error('请先填写 API Key。密钥只会发送到你配置的 API 地址。');
   if (signal?.aborted) throw abortError();
   const controller = new AbortController();
@@ -28,7 +28,7 @@ async function requestJSON(config, path, options, { signal, timeoutMs = CHAT_TIM
   try {
     let response;
     try {
-      response = await fetch(endpoint(config.baseUrl, path), {
+      response = await fetchImpl(endpoint(config.baseUrl, path), {
         ...options,
         headers: { ...options.headers, Authorization: `Bearer ${config.apiKey}` },
         signal: controller.signal,
@@ -85,7 +85,7 @@ export function parseCandidate(content) {
   return { action: candidate.action, text: candidate.text.trim(), reason: typeof candidate.reason === 'string' ? candidate.reason.slice(0, 160) : '', confidence: candidate.confidence, scene: candidate.scene, respondsToSelf: candidate.respondsToSelf };
 }
 
-export async function generateReply(settings, events, { signal } = {}) {
+export async function generateReply(settings, events, { signal, fetchImpl } = {}) {
   const normalized = normalizeSettings(settings);
   const context = (Array.isArray(events) ? events : []).slice(-80).map(event => ({
     kind: ['speech', 'chat', 'self'].includes(event.kind) ? event.kind : 'chat',
@@ -104,11 +104,11 @@ export async function generateReply(settings, events, { signal } = {}) {
       ],
       ...chatTokenLimit(normalized.chat),
     }),
-  }, { signal });
+  }, { signal, fetchImpl });
   return parseCandidate(contentFrom(data));
 }
 
-export async function transcribeAudio(settings, wavBlob, { signal } = {}) {
+export async function transcribeAudio(settings, wavBlob, { signal, fetchImpl } = {}) {
   const normalized = normalizeSettings(settings);
   if (!(wavBlob instanceof Blob) || wavBlob.size === 0 || wavBlob.size > 24 * 1024 * 1024) throw new Error('音频片段为空或过大。');
   const body = new FormData();
@@ -116,24 +116,24 @@ export async function transcribeAudio(settings, wavBlob, { signal } = {}) {
   body.append('model', normalized.transcription.model);
   body.append('language', 'zh');
   body.append('response_format', 'json');
-  const data = await requestJSON(normalized.transcription, 'audio/transcriptions', { method: 'POST', body }, { signal, timeoutMs: AUDIO_TIMEOUT_MS });
+  const data = await requestJSON(normalized.transcription, 'audio/transcriptions', { method: 'POST', body }, { signal, fetchImpl, timeoutMs: AUDIO_TIMEOUT_MS });
   if (typeof data?.text !== 'string') throw new Error('转写 API 没有返回有效文本，请检查模型兼容性。');
   return data.text.trim().slice(0, 4000);
 }
 
-export async function testProvider(settings, kind, { signal } = {}) {
+export async function testProvider(settings, kind, { signal, fetchImpl } = {}) {
   const normalized = normalizeSettings(settings);
   if (kind === 'chat') {
     const data = await requestJSON(normalized.chat, 'chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: normalized.chat.model, messages: [{ role: 'user', content: 'Reply only OK.' }], ...chatTokenLimit(normalized.chat, { probe: true }) }),
-    }, { signal });
+    }, { signal, fetchImpl });
     contentFrom(data);
     return { ok: true, message: '聊天接口已返回文本，连接测试通过。测试会产生少量 API 用量。' };
   }
   if (kind === 'transcription') {
-    const data = await requestJSON(normalized.transcription, 'models', { method: 'GET' }, { signal });
+    const data = await requestJSON(normalized.transcription, 'models', { method: 'GET' }, { signal, fetchImpl });
     if (!Array.isArray(data?.data) || !data.data.some(model => model.id === normalized.transcription.model)) throw new Error('模型列表中未找到所填的转写模型；请核对名称或服务商文档。');
     return { ok: true, message: 'API 认证及模型可见性检查通过；未测试实际音频转写。' };
   }

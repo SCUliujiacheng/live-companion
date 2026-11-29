@@ -8,7 +8,7 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypt
 import { mkdir, readFile, writeFile, rename, rm, copyFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { constants } from 'node:fs';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 
 const ISSUER = 'https://auth.openai.com';
 const AUTHORIZE = `${ISSUER}/api/accounts/authorize`;
@@ -19,7 +19,12 @@ const SHARING = 'chatgpt.tokens.use.direct';
 const SCOPES = `openid profile email offline_access resource.invoke ${SHARING}`;
 const DYNAMIC_CLIENT = 'dynamic_agent_client';
 const APP_NAME = '直播搭子';
-const JWKS = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`), { timeoutDuration: 10_000 });
+function signingKeys(fetchImpl) {
+  return createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`), {
+    timeoutDuration: 10_000,
+    [customFetch]: (url, options) => fetchImpl(url, { ...options, credentials: 'omit', redirect: 'error', cache: 'no-store' }),
+  });
+}
 const TERMINAL_REFRESH = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused']);
 const ABORT = () => new DOMException('ChatGPT 请求已取消', 'AbortError');
 const equal = (left, right) => typeof left === 'string' && typeof right === 'string' && Buffer.byteLength(left) === Buffer.byteLength(right) && timingSafeEqual(Buffer.from(left), Buffer.from(right));
@@ -58,7 +63,7 @@ function serviceFailure(response, body) {
 }
 
 /** Validate a signed ID token against the fixed official issuer/JWKS. */
-export async function verifyChatGPTIDToken(token, { clientId, nonce, subject }, keySet = JWKS) {
+export async function verifyChatGPTIDToken(token, { clientId, nonce, subject }, keySet = signingKeys(globalThis.fetch)) {
   try {
     const { payload } = await jwtVerify(token, keySet, { issuer: ISSUER, audience: clientId, algorithms: ['RS256'], requiredClaims: ['iss', 'aud', 'exp', 'iat', 'sub'], clockTolerance: 5 });
     if (!validString(payload.sub, 512) || (nonce !== undefined && !equal(payload.nonce, nonce)) || (subject && !equal(payload.sub, subject))) throw new Error();
@@ -76,8 +81,10 @@ export async function verifyChatGPTIDToken(token, { clientId, nonce, subject }, 
  * this closure. Optional fetchImpl/verifyIdToken/now/timeouts are dependency
  * injection for isolated tests, never configurable provider URLs.
  */
-export function createChatGPTClient({ directory, encryption, openExternal, onChange = () => {}, fetchImpl = globalThis.fetch, verifyIdToken = verifyChatGPTIDToken, now = Date.now, requestTimeoutMs = 45_000, signInTimeoutMs = 180_000 }) {
+export function createChatGPTClient({ directory, encryption, openExternal, onChange = () => {}, fetchImpl = globalThis.fetch, verifyIdToken, now = Date.now, requestTimeoutMs = 45_000, signInTimeoutMs = 180_000 }) {
   if (!directory || typeof openExternal !== 'function' || typeof fetchImpl !== 'function') throw new TypeError('ChatGPT client requires local storage and browser transport');
+  const keys = signingKeys(fetchImpl);
+  const verifyIdentity = verifyIdToken || ((token, expected) => verifyChatGPTIDToken(token, expected, keys));
   const path = join(directory, 'chatgpt-auth.json');
   let hostId = `urn:uuid:${randomUUID()}`, accounts = [], activeId = null, models = [], errorMessage = '';
   let attempt = null, generation = 0, closed = false, signingOut = false, selectingAccount = false, signInStarting = false, refreshOperation = null, retryRegistration = null;
@@ -208,7 +215,7 @@ export function createChatGPTClient({ directory, encryption, openExternal, onCha
       const data = await formRequest(TOKEN, { grant_type: 'authorization_code', client_id: clientId, code, code_verifier: target.verifier, redirect_uri: target.redirectUri, resource: RESOURCE }, target.controller.signal);
       isCurrent();
       if (!validString(data.id_token)) throw failure('ChatGPT 登录未返回有效身份凭据');
-      const identity = await verifyIdToken(data.id_token, { clientId, nonce: target.nonce, subject: target.registration?.subject });
+      const identity = await verifyIdentity(data.id_token, { clientId, nonce: target.nonce, subject: target.registration?.subject });
       isCurrent();
       if (identity.issuer !== ISSUER || !validString(identity.subject, 512) || (target.registration?.subject && identity.subject !== target.registration.subject)) throw failure('ChatGPT 身份校验未通过，请重新登录');
       const account = { id: target.registration?.id || randomUUID(), clientId, issuer: ISSUER, subject: identity.subject, email: identity.email || '', name: identity.name || '', ...tokenFields(data) };
@@ -275,7 +282,7 @@ export function createChatGPTClient({ directory, encryption, openExternal, onCha
         try {
           const data = await formRequest(TOKEN, { grant_type: 'refresh_token', client_id: account.clientId, refresh_token: account.refreshToken, resource: RESOURCE });
           if (generation !== version || selected()?.id !== account.id || signingOut || closed) throw ABORT();
-          if (data.id_token) await verifyIdToken(data.id_token, { clientId: account.clientId, subject: account.subject });
+          if (data.id_token) await verifyIdentity(data.id_token, { clientId: account.clientId, subject: account.subject });
           if (generation !== version || selected()?.id !== account.id || signingOut || closed) throw ABORT();
           const replacement = { ...account, ...tokenFields(data, account) };
           const nextAccounts = accounts.map(item => item.id === account.id ? replacement : item);
