@@ -94,6 +94,7 @@ function renderAI(next) {
 
 async function aiCommand(type, payload = {}) {
   if (!hasDesktop || (aiBusy && !['chatgpt-cancel-sign-in', 'chatgpt-usage'].includes(type))) return;
+  const resettingLogin = type === 'chatgpt-sign-out' && aiState.chatgpt.needsReset === true;
   const previousBusy = aiBusy;
   aiBusy = type;
   aiFeedback('');
@@ -104,7 +105,7 @@ async function aiCommand(type, payload = {}) {
     if (result.ai) { aiLoaded = true; renderAI(result.ai); }
     if (result.message) aiFeedback(result.message, 'success');
     else if (type === 'chatgpt-test') aiFeedback('聊天请求成功。实际直播中的回复质量仍需观察。', 'success');
-    else if (type === 'chatgpt-sign-out') aiFeedback('已断开当前 ChatGPT 账号。其他已保存账号可单独选择并断开。', 'success');
+    else if (type === 'chatgpt-sign-out') aiFeedback(resettingLogin ? '已备份此前的登录文件，请重新登录 ChatGPT。' : '已断开当前 ChatGPT 账号。其他已保存账号可单独选择并断开。', 'success');
     else if (type === 'ai-set-mode') aiFeedback('AI 接入方式已切换。', 'success');
     if (!result.ai && type !== 'chatgpt-usage') {
       const snapshot = await desktop.command('ai-get-state');
