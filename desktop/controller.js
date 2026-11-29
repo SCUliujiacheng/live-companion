@@ -87,7 +87,7 @@ export class DesktopController {
       await this.validateProviders(this.settings);ensureCurrent();
       this.session=session;this.captureFailed=false;this.voiceReady=false;this.audioErrors=0;this.clearAudio();
       this.publish({...initialState(room),status:'starting',activity:'正在连接直播声音'});
-      const attached=await this.roomCommand('attach',{sessionId:session.id,roomId:room.roomId});
+      const attached=await this.roomCommand('attach',{sessionId:session.id,roomId:room.roomId,nickname:this.settings.nickname});
       ensureCurrent();
       if(!attached?.ok)throw new Error(this.safeError(attached?.error,'无法连接直播间弹幕'));
       const engine=new CompanionEngine({settings:this.settings,policy:new ConversationPolicy(this.settings),now:this.now,

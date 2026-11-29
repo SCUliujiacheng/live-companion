@@ -67,7 +67,7 @@ if (desktopRoomMainFrame) {
     const payload = request.payload ?? {};
     if (typeof payload !== 'object' || Array.isArray(payload)) { respond({ ok: false, error: '无效的直播间参数' }); return; }
     const message = { target: 'content', type };
-    for (const key of ['sessionId', 'messageId', 'text']) {
+    for (const key of ['sessionId', 'messageId', 'text', 'nickname']) {
       if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
       if (typeof payload[key] !== 'string' || payload[key].length > (key === 'text' ? 320 : 128)) {
         respond({ ok: false, error: '无效的直播间参数' });

@@ -59,7 +59,7 @@ async function start(mode){
     if(!await chrome.permissions.contains({origins:permissionOrigins(settings)}))throw new Error('请保存 API 设置并允许访问服务域名');
     await chrome.scripting.executeScript({target:{tabId:current.tabId},files:['content.js']});
     const id=crypto.randomUUID();
-    const attached=await chrome.tabs.sendMessage(current.tabId,{target:'content',type:'attach',sessionId:id});
+    const attached=await chrome.tabs.sendMessage(current.tabId,{target:'content',type:'attach',sessionId:id,nickname:settings.nickname});
     stillStarting();
     if(!attached?.ok)throw new Error(attached?.error||'未找到直播间弹幕区域');
     activeSession={id,tabId:current.tabId,roomId:current.roomId};
