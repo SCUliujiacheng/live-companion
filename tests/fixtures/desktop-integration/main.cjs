@@ -19,6 +19,9 @@ app.whenReady().then(()=>{
   target.setUserAgent('LiveCompanionIntegrationFixture/1.0');
   target.protocol.handle('https',request=>{
     globalThis.__desktopFixtureDiagnostics.push({type:'request',url:request.url});
+    if(request.url==='https://live.bilibili.com/fixture/chinese-speech.wav'){
+      return new Response(readFileSync(join(root,'tests/fixtures/chinese-speech.wav')), {headers:{'Content-Type':'audio/wav'}});
+    }
     return new Response(readFileSync(join(__dirname,'room.html')),{headers:{'Content-Type':'text/html; charset=utf-8'}});
   });
 });

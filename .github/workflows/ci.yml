@@ -70,6 +70,8 @@ jobs:
         id: speech
         continue-on-error: true
         run: node scripts/desktop-local-speech-smoke.mjs --directory "${{ runner.temp }}/speech-cache"
+      - name: Replay Mandarin and danmaku through the Windows app with one chat API key
+        run: node scripts/desktop-mandarin-room-smoke.mjs "${{ runner.temp }}/speech-cache"
       - name: Build Windows installer and portable application
         run: npm run desktop:dist
       - name: Installed and portable application lifecycle and packaged Whisper
