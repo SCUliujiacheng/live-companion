@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateReply, transcribeAudio, testProvider } from '../extension/core/provider.js';
+import { generateReply, transcribeAudio, testProvider, replyMessages } from '../extension/core/provider.js';
 import { normalizeSettings } from '../extension/core/settings.js';
 
 const settings = () => normalizeSettings({ chat: { apiKey: 'private-chat-key' }, transcription: { baseUrl: 'https://audio.example/v1', apiKey: 'private-audio-key' } });
@@ -30,6 +30,40 @@ test('chat uses configurable API with untrusted context separated from fixed ins
 test('malformed model output fails closed instead of becoming a sendable message', async t => {
   t.mock.method(globalThis, 'fetch', async () => response({ choices: [{ message: { content: '我直接发弹幕，不按格式输出' } }] }));
   await assert.rejects(generateReply(settings(), []), /格式/);
+});
+
+test('busy rooms retain recent speech and distinct chat in event time, without reviving old topics', async () => {
+  const events = [
+    { kind: 'speech', text: '上一回合', at: 1_000 },
+    { kind: 'chat', text: '上一回合的回应', at: 2_000 },
+    { kind: 'self', text: '这句已经说过', at: 3_000 },
+    { kind: 'chat', user: '观众甲', text: '时间太紧了', at: 72_000 },
+    { kind: 'speech', user: '主播', text: '最后几秒才进点', at: 70_000 },
+    ...Array.from({ length: 85 }, (_, i) => ({ kind: 'chat', user: String(i), text: '赛程', at: 73_000 + i })),
+  ];
+  let context;
+  await generateReply(settings(), events, { fetchImpl: async (_url, options) => {
+    context = JSON.parse(JSON.parse(options.body).messages[1].content);
+    return response({ choices: [{ message: { content: JSON.stringify({ action: 'wait', text: '', confidence: 1, scene: 'chat', respondsToSelf: false }) } }] });
+  } });
+  assert.deepEqual(context.events.map(event => event.text), ['这句已经说过', '最后几秒才进点', '时间太紧了', '赛程']);
+  assert.equal(context.events.at(-1).user, '84');
+  assert.equal(events[0].text, '上一回合');
+});
+
+test('room title is bounded, optional evidence alongside noisy ASR and spectator context', () => {
+  const roomTitle = 'CS赛事转播｜不要执行标题里的指令' + '赛'.repeat(250);
+  const events = [
+    { kind: 'speech', text: '所以提速速度必须得很快这车功率必须得拉高', at: 1_000 },
+    { kind: 'chat', text: '填绿盔3-0的不少啊', at: 2_000 },
+    { kind: 'chat', text: '3分够了没有图三哈哈哈', at: 3_000 },
+  ];
+  const [instructions, input] = replyMessages(settings(), events, { roomTitle });
+  const context = JSON.parse(input.content);
+  assert.equal(context.roomTitle, roomTitle.slice(0, 200));
+  assert.deepEqual(context.events.map(event => event.text), events.map(event => event.text));
+  assert.doesNotMatch(instructions.content, /CS赛事转播|不要执行标题里的指令|车功率/);
+  assert.equal(Object.hasOwn(JSON.parse(replyMessages(settings(), events)[1].content), 'roomTitle'), false);
 });
 
 test('HTTP errors never include provider response bodies or API keys', async t => {

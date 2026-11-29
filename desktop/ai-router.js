@@ -2,7 +2,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createChatGPTClient} from './chatgpt-client.js';
 import {createLocalSpeech} from './local-speech.js';
-import {generateReply,transcribeAudio,SYSTEM_PROMPT,parseCandidate} from '../extension/core/provider.js';
+import {generateReply,transcribeAudio,replyMessages,parseCandidate} from '../extension/core/provider.js';
 import {normalizeSettings} from '../extension/core/settings.js';
 
 // Provider choice is desktop-specific. The shared extension/API settings and
@@ -80,15 +80,8 @@ export function createAIRouter({directory,encryption,openExternal,fetchImpl,onCh
   async function generate(settings,events,options={}){
     await ready;
     if(config.mode!=='chatgpt-local')return generateReply(settings,events,{...options,fetchImpl});
-    const normalized=normalizeSettings(settings);
-    const context=(Array.isArray(events)?events:[]).slice(-80).map(event=>({
-      kind:['speech','chat','self'].includes(event.kind)?event.kind:'chat',
-      user:typeof event.user==='string'?event.user.slice(0,80):'',
-      text:typeof event.text==='string'?event.text.slice(0,1200):'',
-      at:Number.isFinite(event.at)?event.at:null,
-    }));
-    const text=await chatgpt.respond({model:await model(),instructions:`${SYSTEM_PROMPT}\n弹幕最多 ${normalized.maxLength} 个字符。`,
-      input:[{role:'user',content:JSON.stringify({nickname:normalized.nickname,style:normalized.style,roomNotes:normalized.roomNotes,events:context})}],signal:options.signal});
+    const [system, user] = replyMessages(normalizeSettings(settings), events, options);
+    const text = await chatgpt.respond({model:await model(), instructions:system.content, input:[user], signal:options.signal});
     return parseCandidate(text);
   }
   async function transcribe(settings,blob,options={}){

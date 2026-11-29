@@ -53,6 +53,16 @@ test('desktop preload declines arbitrary commands and non-room or iframe callers
   }
 });
 
+test('only an attach command can carry a validated viewer UID to the isolated adapter', async () => {
+  const fixture = await preload();
+  fixture.command({ requestId: 'one', type: 'attach', payload: { sessionId: 'test', viewerUid: '456' } });
+  assert.equal(fixture.context.observedCommand.message.viewerUid, '456');
+  fixture.command({ requestId: 'two', type: 'attach', payload: { sessionId: 'test', viewerUid: '456bad' } });
+  assert.equal(fixture.context.observedCommand.message.viewerUid, undefined);
+  fixture.command({ requestId: 'three', type: 'cancel-send', payload: { sessionId: 'test', viewerUid: '456' } });
+  assert.equal(fixture.context.observedCommand.message.viewerUid, undefined);
+});
+
 test('desktop preload forwards only room event types and provides read-only status', async () => {
   const fixture = await preload();
   fixture.command({ requestId: 'status-one', type: 'status' });

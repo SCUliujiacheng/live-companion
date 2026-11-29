@@ -139,7 +139,7 @@ test('desktop pending chat request does not block new transcription',async t=>{
   const h=await started(t,{generate:async()=>answer.promise,transcribe:async()=>{count++;return '主播正在接着说话';}});
   await h.controller.onSegment(new Blob(['one']),{at:h.time()});await flush();
   h.advance(1000);await h.controller.onSegment(new Blob(['two']),{at:h.time()});assert.equal(count,2);
-  answer.resolve(candidate);await flush();assert.equal(h.controller.state.pending,null);
+  answer.resolve(candidate);await flush();assert.equal(h.controller.state.pending?.text,candidate.text);
 });
 
 test('desktop pause and resume discard old audio and require fresh voice',async t=>{

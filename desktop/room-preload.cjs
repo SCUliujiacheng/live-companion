@@ -76,6 +76,9 @@ if (desktopRoomMainFrame) {
       }
       message[key] = payload[key];
     }
+    if (type === 'attach' && typeof payload.viewerUid === 'string' && /^[1-9]\d{0,19}$/.test(payload.viewerUid)) {
+      message.viewerUid = payload.viewerUid;
+    }
     try {
       const asynchronous = desktopRoomListener(message, { id: 'desktop-room' }, respond);
       if (asynchronous !== true && !responded) respond({ ok: false, error: '直播间适配器未处理此命令' });

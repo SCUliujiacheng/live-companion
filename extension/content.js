@@ -12,7 +12,6 @@
   let batch = [];
   let knownNodes = new WeakMap();
   let recent = new Map();
-  let recentSelf = new Map();
   let inFlight = null;
   let cancelGeneration = 0;
 
@@ -22,6 +21,7 @@
     return /^\/(?:blanc\/)?([1-9]\d*)\/?$/.exec(location.pathname)?.[1] ?? null;
   }
   const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+  const validUid = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
   function emit(message) {
     try { Promise.resolve(chrome.runtime.sendMessage({ target: 'background', ...message })).catch(() => {}); } catch { /* Extension may be reloaded. */ }
   }
@@ -34,7 +34,6 @@
     batch = [];
     knownNodes = new WeakMap();
     recent = new Map();
-    recentSelf = new Map();
     session = null;
     if (inFlight) inFlight.cancel();
   }
@@ -50,7 +49,25 @@
     const text = (node.dataset.danmaku || node.querySelector('.danmaku-content, .text')?.textContent || '').trim().slice(0, 500);
     const user = (node.dataset.uname || node.querySelector('.user-name')?.textContent || '').trim().replace(/[:：]\s*$/, '').slice(0, 100);
     if (!text || !user) return null;
-    return { text, user, domId: node.dataset.danmakuId || node.dataset.id || '' };
+    const liveId = node.dataset.id_str;
+    const domId = liveId && liveId !== '0' ? liveId : node.dataset.danmakuId || node.dataset.id || '';
+    return { text, user, uid: validUid(node.dataset.uid) ? node.dataset.uid : '', domId };
+  }
+  function currentViewerUid() {
+    // Only consider the viewer's account menu, never a streamer or chat profile.
+    const accountLinks = document.querySelectorAll(
+      '.bili-header__bar .header-avatar-wrap a[href], .bili-header__bar a.header-avatar-wrap[href], ' +
+      '.link-navbar .user-panel-ctnr a[href], header .user-panel-ctnr a[href]'
+    );
+    const ids = new Set();
+    for (const link of accountLinks) {
+      let url;
+      try { url = new URL(link.href, location.href); } catch { continue; }
+      if (url.origin !== 'https://space.bilibili.com') continue;
+      const id = /^\/([1-9]\d*)\/?$/.exec(url.pathname)?.[1];
+      if (validUid(id)) ids.add(id);
+    }
+    return ids.size === 1 ? [...ids][0] : '';
   }
   function signature(parsed) { return `${parsed.domId}\u0000${parsed.user}\u0000${parsed.text}`; }
   function collect(node) {
@@ -67,8 +84,9 @@
     if (prior !== undefined && (parsed.domId || now - prior < 1_500)) return;
     recent.set(dedupKey, now);
     if (recent.size > 500) recent.delete(recent.keys().next().value);
-    for (const [text, at] of recentSelf) if (now - at > 30_000) recentSelf.delete(text);
-    const isSelf = session.nickname ? parsed.user === session.nickname : recentSelf.has(parsed.text);
+    const isSelf = session.viewerUid && parsed.uid
+      ? parsed.uid === session.viewerUid
+      : Boolean(session.nickname && parsed.user === session.nickname);
     if (isSelf && inFlight?.clicked && inFlight.text === parsed.text) inFlight.echo();
     batch.push({ id: `dom-${crypto.randomUUID()}`, kind: isSelf ? 'self' : 'chat', text: parsed.text, user: parsed.user, at: now });
     if (batch.length > 100) batch.shift();
@@ -93,10 +111,9 @@
     if (session?.id === message.sessionId && session.roomId === id) return { ok: true, roomId: id, title: document.title.slice(0, 200) };
     detach();
     const nickname = typeof message.nickname === 'string' ? message.nickname.trim().slice(0, 80) : '';
-    session = { id: message.sessionId, roomId: id, nickname };
+    session = { id: message.sessionId, roomId: id, nickname, viewerUid: validUid(message.viewerUid) ? message.viewerUid : currentViewerUid() };
     knownNodes = new WeakMap();
     recent = new Map();
-    recentSelf = new Map();
     // Seed existing items; attaching never replays the historical chat list.
     for (const node of document.querySelectorAll(ITEM)) {
       const parsed = parse(node);
@@ -112,7 +129,7 @@
         else for (const node of record.addedNodes) inspect(node);
       }
     });
-    observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-uname', 'data-danmaku', 'data-id', 'data-danmaku-id'] });
+    observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-uname', 'data-danmaku', 'data-id', 'data-danmaku-id', 'data-id_str'] });
     routeTimer = setInterval(stillInRoom, 500);
     return { ok: true, roomId: id, title: document.title.slice(0, 200) };
   }
@@ -127,15 +144,15 @@
     }
     element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: text ? 'insertText' : 'deleteContentBackward', data: text || null }));
   }
-  function findComposer() {
+  function findComposer(allowDormantIcon = false) {
     const pairs = new Map();
     for (const container of document.querySelectorAll('#chat-control-panel-vm, .chat-input-ctnr, .chat-control-panel')) {
-      for (const input of container.querySelectorAll('textarea, input.chat-input, input.danmaku-input, [contenteditable="true"]')) {
-        if (!visible(input)) continue;
-        const scope = input.closest('.chat-input-ctnr, .chat-control-panel, #chat-control-panel-vm');
-        const buttons = [...scope.querySelectorAll('button, [role="button"], .send-button, .chat-send-button')].filter(button => visible(button) && button.textContent.trim() === '发送');
-        if (buttons.length === 1) pairs.set(input, { input, button: buttons[0] });
-      }
+      const inputs = [...container.querySelectorAll('textarea, input.chat-input, input.danmaku-input, [contenteditable="true"]')].filter(visible);
+      const buttons = [...container.querySelectorAll('button, [role="button"], .send-btn, .send-button, .chat-send-button, .send-btn-wrapper')].filter(button => {
+        const roomIcon = button.matches('.chat-input-ctnr .send-btn-wrapper') && button.querySelector('.send-btn-icon');
+        return visible(button) ? button.textContent.trim() === '发送' || roomIcon : allowDormantIcon && roomIcon;
+      });
+      if (inputs.length === 1 && buttons.length === 1) pairs.set(inputs[0], { input: inputs[0], button: buttons[0] });
     }
     return pairs.size === 1 ? [...pairs.values()][0] : null;
   }
@@ -151,9 +168,11 @@
     if (inFlight) return { ok: false, error: '上一条消息仍在确认中' };
     const text = typeof message.text === 'string' ? message.text.trim() : '';
     if (!text || [...text].length > 80 || /[\r\n\u0000-\u001f]/.test(text)) return { ok: false, error: '弹幕须为 1–80 字的单行文字' };
-    const composer = findComposer();
+    if (!session.viewerUid) session.viewerUid = currentViewerUid();
+    if (!session.viewerUid && !session.nickname) return { ok: false, error: '无法从直播页确认你的账号。请在 AI 设置中填写准确的 B 站昵称后重新开始陪聊。' };
+    const composer = findComposer(true);
     if (!composer) return { ok: false, error: '无法唯一识别弹幕输入框和发送按钮，请检查登录状态或页面布局' };
-    const { input, button } = composer;
+    const { input } = composer;
     if (readInput(input) !== '' || document.activeElement === input) return { ok: false, error: '你正在输入弹幕，助手不会覆盖或插入文字' };
     if (disabled(input) || input.readOnly) return { ok: false, error: '网页暂不允许发送，请检查登录、禁言或冷却状态' };
     if (input.maxLength > 0 && text.length > input.maxLength) return { ok: false, error: '文字超过网页弹幕长度限制' };
@@ -161,9 +180,24 @@
     let timer;
     let resolveResult;
     let finished = false;
+    const previousFocus = document.activeElement;
+    const needsFocus = !visible(composer.button);
+    let tookFocus = false;
+    let viewerTookOver = false;
     const sessionId = session.id;
     const clearDraft = () => {
-      if (!operation.clicked && input.isConnected && readInput(input) === text && document.activeElement !== input) writeInput(input, '');
+      if (!operation.clicked && input.isConnected && readInput(input) === text && (document.activeElement !== input || tookFocus)) writeInput(input, '');
+    };
+    const restoreFocus = () => {
+      if (!tookFocus || viewerTookOver || document.activeElement !== input) return;
+      input.blur();
+      if (previousFocus?.isConnected && previousFocus !== document.body) previousFocus.focus({ preventScroll: true });
+    };
+    const userAction = event => {
+      if (event.isTrusted && !operation.clicked && !finished) {
+        viewerTookOver = true;
+        operation.cancel();
+      }
     };
     const result = new Promise(resolve => { resolveResult = resolve; });
     const complete = value => {
@@ -175,7 +209,7 @@
     const operation = {
       text, clicked: false,
       echo: () => {
-        if (!readInput(input).trim() && session?.id === sessionId && roomId() === session.roomId) complete({ ok: true, confirmedBy: session.nickname ? 'new-sender-and-text-echo' : 'new-text-echo' });
+        if (session?.id === sessionId && roomId() === session.roomId) complete({ ok: true, confirmedBy: 'new-sender-and-text-echo' });
       },
       cancel: () => {
         clearDraft();
@@ -184,24 +218,40 @@
     };
     inFlight = operation;
     try {
+      // The standard room keeps its send icon hidden until the empty composer
+      // gains focus. Give the viewer precedence throughout this short interval.
+      if (needsFocus) {
+        for (const name of ['pointerdown', 'keydown', 'beforeinput']) document.addEventListener(name, userAction, true);
+        input.focus({ preventScroll: true });
+        tookFocus = document.activeElement === input;
+      }
       writeInput(input, text);
-      await new Promise(resolve => setTimeout(resolve, 80));
-      if (finished) return await result;
-      if (sendGeneration !== cancelGeneration || !stillInRoom() || session?.id !== sessionId || !input.isConnected || !button.isConnected || readInput(input) !== text || document.activeElement === input || disabled(input) || input.readOnly || !visible(input) || !visible(button) || disabled(button)) {
-        complete({ ok: false, error: '页面或输入状态已改变，已取消发送' });
-      } else {
-        // Once clicked, no retry is attempted even if the page response is lost.
-        operation.clicked = true;
-        recentSelf.set(text, Date.now());
-        button.click();
-        if (!finished) timer = setTimeout(() => complete({ ok: false, error: '网页未确认发送结果，请检查直播间；助手不会重试', uncertain: true }), 2_500);
+      const readyBy = Date.now() + 800;
+      while (!finished) {
+        await new Promise(resolve => setTimeout(resolve, 80));
+        if (finished) break;
+        if (sendGeneration !== cancelGeneration || !stillInRoom() || session?.id !== sessionId || !input.isConnected || readInput(input) !== text || (document.activeElement === input) !== tookFocus || disabled(input) || input.readOnly || !visible(input)) {
+          operation.cancel();
+          break;
+        }
+        const ready = findComposer();
+        if (ready?.input === input && !disabled(ready.button)) {
+          operation.clicked = true;
+          ready.button.click();
+          restoreFocus();
+          if (!finished) timer = setTimeout(() => complete({ ok: false, error: '网页未确认发送结果，请检查直播间；助手不会重试', uncertain: true }), 6_000);
+          break;
+        }
+        if (Date.now() >= readyBy) complete({ ok: false, error: '网页尚未显示可用的发送按钮，已取消发送' });
       }
       return await result;
     } catch {
       return { ok: false, error: '网页发送发生异常，请检查直播间', uncertain: operation.clicked };
     } finally {
       clearTimeout(timer);
+      if (needsFocus) for (const name of ['pointerdown', 'keydown', 'beforeinput']) document.removeEventListener(name, userAction, true);
       clearDraft();
+      restoreFocus();
       if (inFlight === operation) inFlight = null;
     }
   }

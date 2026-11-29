@@ -79,7 +79,16 @@ function rpc(map,target,channel,message,timeout=12000){
     catch{map.get(requestId)?.finish({ok:false,error:'页面连接已结束，请重新打开直播间'});}
   });
 }
-function roomCommand(type,payload={}){
+async function bilibiliData(url,credentials){
+  try{
+    const response=await roomSession.fetch(url,{credentials,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if(!response.ok)return null;
+    const result=await response.json();
+    if(url==='https://api.bilibili.com/x/web-interface/nav'&&result.code===-101)return {isLogin:false};
+    return result.code===0?result.data:null;
+  }catch{return null;}
+}
+async function roomCommand(type,payload={}){
   const contents=liveView?.webContents;
   if(!contents||contents.isDestroyed())return Promise.resolve({ok:false,error:'直播页面尚未就绪'});
   const room=roomInfo(contents.getURL());
@@ -92,6 +101,19 @@ function roomCommand(type,payload={}){
     if(embeddedStandardId())return Promise.resolve({ok:false,error:'赛事页内嵌了直播间，请先点击「打开标准直播页」。'});
     if(type==='send'&&(controller.state.status!=='listening'||controller.state.singing))return Promise.resolve({ok:false,error:'发送已暂停或取消'});
   }else return Promise.resolve({ok:false,error:'不支持的直播间命令'});
+  if(type==='attach'){
+    const [account,info]=await Promise.all([
+      bilibiliData('https://api.bilibili.com/x/web-interface/nav','include'),
+      bilibiliData('https://api.live.bilibili.com/room/v1/Room/get_info?room_id='+room.roomId,'omit'),
+    ]);
+    if(contents.isDestroyed()||roomInfo(contents.getURL())?.roomId!==room.roomId||controller?.sessionId!==payload.sessionId)return {ok:false,error:'直播间或监听会话已改变'};
+    const viewerUid=account?.isLogin===true&&/^[1-9]\d*$/.test(String(account.mid))?String(account.mid):'';
+    const nickname=viewerUid&&typeof account?.uname==='string'&&account.uname.trim()?account.uname.trim().slice(0,80):payload.nickname;
+    const bound=await rpc(roomPending,contents,'room-command',{type,payload:{...payload,viewerUid,nickname:nickname||''}});
+    if(bound?.ok&&controller?.sessionId===payload.sessionId)status({error:'',loading:false,loggedIn:typeof account?.isLogin==='boolean'?account.isLogin:null});
+    const title=[info?.area_name,info?.title].filter(v=>typeof v==='string'&&v.trim()).join(' · ').slice(0,200);
+    return bound?.ok&&title?{...bound,title}:bound;
+  }
   return rpc(roomPending,contents,'room-command',{type,payload});
 }
 async function captureStart(sessionId){
@@ -216,6 +238,8 @@ async function boot(){
   await win.loadURL(UI_URL);
   win.show();
   // A login session is scoped to this app; no existing browser profile is copied.
-  await liveView.webContents.loadURL(packageSmoke?'about:blank':'https://www.bilibili.com/').catch(()=>status({loading:false,error:'请检查网络后打开直播间'}));
+  await liveView.webContents.loadURL(packageSmoke?'about:blank':'https://www.bilibili.com/').catch(error=>{
+    if(error?.code!=='ERR_ABORTED'&&error?.errno!==-3&&!roomState.url)status({loading:false,error:'请检查网络后打开直播间'});
+  });
 }
 app.on('window-all-closed',()=>app.quit());

@@ -87,7 +87,7 @@ function renderAI(next) {
   $('local-speech-prepare').disabled = blocked || preparing;
   $('local-speech-prepare').textContent = preparing ? '正在准备，请稍候…' : speech.status === 'error' ? '重试准备识音模型' : speech.cached ? '加载识音模型' : '下载并准备识音模型';
   $('ai-summary-title').textContent = api ? (cloudSpeech ? 'API 聊天 + 云端转写' : 'API 聊天 + 本地识音') : 'ChatGPT + 本地识音';
-  $('ai-summary-detail').textContent = !aiLoaded ? '正在读取 AI 连接…' : api ? (cloudSpeech ? '查看聊天与转写配置' : '配置聊天服务和本地识音模型') : !account.connected ? '连接账号，无需 API Key' : !account.sharing ? '登录完成，继续授权模型用量' : speech.status !== 'ready' ? 'ChatGPT 已连接 · 还需准备识音' : '已准备好 · 点击管理连接';
+  $('ai-summary-detail').textContent = !aiLoaded ? '正在读取 AI 连接…' : api ? (cloudSpeech ? '查看聊天与转写配置' : '配置聊天服务和本地识音模型') : !account.connected ? '连接账号，无需 API Key' : !account.sharing ? '登录完成，继续授权模型用量' : speech.status === 'ready' ? '已准备好 · 点击管理连接' : speech.cached ? '已连接 · 开始陪聊时加载本地识音' : 'ChatGPT 已连接 · 还需准备识音';
   $('ai-privacy-note').textContent = cloudSpeech ? '音频片段会发送给转写 API。转写和最近弹幕会发送给聊天 API。' : `声音在本机转成文字。转写和最近弹幕会发送给${api ? '聊天 API' : ' ChatGPT'}。`;
   window.dispatchEvent(new Event('desktop-ai-state'));
 }
