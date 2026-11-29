@@ -2,14 +2,14 @@
 
 直播搭子把 B 站直播页面和 AI 陪聊面板放在一个窗口里。自己和朋友各自安装、登录自己的 B 站账号，再选择「登录 ChatGPT」或「填写 API」，不需要浏览器扩展、商店注册或自建服务器。
 
-[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.2/LiveCompanion-Setup-0.2.2-x64.exe)，双击安装。也可从[发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.2)下载便携版。
+[下载 Windows x64 安装包](https://github.com/SCUliujiacheng/live-companion/releases/download/v0.2.3/LiveCompanion-Setup-0.2.3-x64.exe)，双击安装。也可从[发行页](https://github.com/SCUliujiacheng/live-companion/releases/tag/v0.2.3)下载便携版。
 
 ## 1. 安装并登录
 
 Windows x64 桌面构建使用以下文件名：
 
-- `LiveCompanion-Setup-0.2.2-x64.exe`：安装版，运行安装程序，之后从桌面或开始菜单打开「直播搭子」。
-- `LiveCompanion-Portable-0.2.2-x64.exe`：直接启动。设置和登录仍使用当前用户的应用数据目录，不是全部放在 EXE 旁边。
+- `LiveCompanion-Setup-0.2.3-x64.exe`：安装版，运行安装程序，之后从桌面或开始菜单打开「直播搭子」。
+- `LiveCompanion-Portable-0.2.3-x64.exe`：直接启动。设置和登录仍使用当前用户的应用数据目录，不是全部放在 EXE 旁边。
 
 在左侧 B 站网页点击 B 站自己的登录入口，按提示登录。应用不会导入 Chrome / Edge 的账号；首次在应用内登录，之后可复用应用保存的会话。顶部「登录待确认」不是登录失败，账号状态以左侧网页为准。
 
@@ -18,6 +18,8 @@ Windows x64 桌面构建使用以下文件名：
 ## 2. 打开主播房间
 
 在顶部填数字房间号，或粘贴 `https://live.bilibili.com/房间号`，点击「打开直播间」。确认直播正在播放，能听到主播声音。
+
+遇到赛事或活动页面时，可切换到 B 站提供的标准直播页，也可以直接粘贴 `https://live.bilibili.com/blanc/房间号`。重新确认播放和陪聊状态后再开始。
 
 刷新、换房间和退出登录会停止当前陪聊，需要页面就绪后重新开始。
 
