@@ -62,6 +62,31 @@ test('desktop main blocks room sends when the live URL or session no longer matc
   assert.equal(stale.ok,false);assert.equal(f.sent.length,0);
 });
 
+test('offer only one current same-origin standard child and open its top-level page on explicit selection',async t=>{
+  const f=await fixture();t.after(f.finish);
+  const contents=f.views[0].webContents, call=f.handles.get('companion-command');
+  const origin='https://live.bilibili.com';
+  const good={url:origin+'/blanc/21622808?room_ui=embed',origin};
+  const pick=id=>call(f.uiEvent(),{type:'open-standard-room',payload:{roomId:id}});
+  await contents.loadURL(origin+'/34');
+  contents.mainFrame.frames=[{url:'https://example.org/blanc/21622808',origin:'https://example.org'},
+    {...good,origin:'null'},{...good,detached:true},{url:origin+'/21622808',origin}];
+  assert.equal((await pick('21622808')).ok,false);
+  contents.mainFrame.frames.push(good,{url:origin+'/blanc/789',origin});
+  assert.equal((await pick('21622808')).ok,false,'multiple distinct destinations are ambiguous');
+  contents.mainFrame.frames.pop();
+  contents.events.get('did-frame-navigate')();
+  assert.equal(f.sent.at(-1).payload.standardRoomId,'21622808');
+  assert.equal((await pick('789')).ok,false,'a renderer cannot substitute a different room');
+  contents.mainFrame.frames.pop();
+  assert.equal((await pick('21622808')).ok,false,'removed frames invalidate stale buttons');
+  contents.mainFrame.frames.push(good);
+  assert.equal((await pick('21622808')).ok,true);
+  assert.equal(contents.getURL(),origin+'/blanc/21622808','strip query and navigate in the primary room document');
+  assert.equal(f.controller.sessionId,null,'old listening session ended before navigation');
+  assert.equal((await pick('21622808')).ok,false,'standard rooms never reopen another embedded room');
+});
+
 test('desktop main permits an exact room-bound send and ignores a mismatched result frame',async t=>{
   const f=await fixture();t.after(f.finish);
   const pending=f.controller.dependencies.roomCommand('send',{sessionId:'session-one',roomId:'123',text:'自然接话',messageId:'one'});

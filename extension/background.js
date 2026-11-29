@@ -11,7 +11,8 @@ const ready=(async()=>{
   const data=await chrome.storage.session.get(['room','state','activeSession']);
   selectedRoom=data.room||null;state=data.state||state;activeSession=data.activeSession||null;
 })();
-const roomOf=tab=>{const match=/^https:\/\/live\.bilibili\.com\/(\d+)(?:[/?#]|$)/.exec(tab.url||'');return match?{tabId:tab.id,roomId:match[1],title:tab.title||'B站直播间'}:null;};
+const roomPattern=/^https:\/\/live\.bilibili\.com\/(?:blanc\/)?([1-9]\d*)\/?(?:[?#]|$)/;
+const roomOf=tab=>{const match=roomPattern.exec(tab.url||'');return match?{tabId:tab.id,roomId:match[1],title:tab.title||'B站直播间'}:null;};
 async function publish(next){state=next;await chrome.storage.session.set({state});chrome.runtime.sendMessage({target:'panel',type:'state',state}).catch(()=>{});}
 async function config(){
   const [{settings,savedSecrets},{secrets}]=await Promise.all([chrome.storage.local.get(['settings','savedSecrets']),chrome.storage.session.get('secrets')]);
@@ -94,7 +95,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(message?.target!=='background'||sender.id!==chrome.runtime.id)return;
   const trustedPanel=sender.url===panelUrl&&!sender.tab?.url?.startsWith('https://');
   const trustedOff=sender.url===offscreenUrl;
-  const content=sender.tab&&/^https:\/\/live\.bilibili\.com\/\d+(?:[/?#]|$)/.test(sender.url||'');
+  const content=sender.tab&&roomPattern.test(sender.url||'');
   if(!trustedPanel&&!trustedOff&&!content){respond({ok:false,error:'消息来源无效'});return;}
   (async()=>{
     await ready;

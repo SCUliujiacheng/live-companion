@@ -18,7 +18,8 @@
 
   function roomId() {
     if (location.protocol !== 'https:' || location.hostname !== 'live.bilibili.com') return null;
-    return /^\/([1-9]\d*)\/?$/.exec(location.pathname)?.[1] ?? null;
+    if (location.port || location.username || location.password) return null;
+    return /^\/(?:blanc\/)?([1-9]\d*)\/?$/.exec(location.pathname)?.[1] ?? null;
   }
   const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
   function emit(message) {
