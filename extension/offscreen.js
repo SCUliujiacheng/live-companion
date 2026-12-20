@@ -41,6 +41,7 @@ async function start(message){
   const id=sessionId;
   engine=new CompanionEngine({settings,policy:new ConversationPolicy(settings),generate:generateReply,
     send:(text,meta)=>dispatch({type:'send',text,...meta}),
+    onLimit:()=>{if(id===sessionId)clearAudio();},
     emit:state=>dispatch({type:'state',sessionId:id,state}).catch(()=>{})});
   try{
     capture=await startCapture(message.streamId,{

@@ -65,7 +65,7 @@ async function start(mode){
     if(!attached?.ok)throw new Error(attached?.error||'未找到直播间弹幕区域');
     activeSession={id,tabId:current.tabId,roomId:current.roomId};
     await chrome.storage.session.set({activeSession});
-    await publish({...state,status:'starting',room:current,error:'',pending:null,events:[],logs:[],sentCount:0,activity:'正在连接直播声音'});
+    await publish({...state,status:'starting',room:current,error:'',pending:null,events:[],logs:[],sentCount:0,sendAttempts:0,sendLimit:settings.sendLimit,pausedReason:'',activity:'正在连接直播声音'});
     if(!await hasOffscreen())await chrome.offscreen.createDocument({url:'offscreen.html',reasons:['USER_MEDIA'],justification:'按用户操作读取直播标签页声音，用于语音转写和陪聊'});
     stillStarting();
     const streamId=await chrome.tabCapture.getMediaStreamId({targetTabId:current.tabId});

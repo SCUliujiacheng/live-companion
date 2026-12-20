@@ -95,6 +95,7 @@ export class DesktopController {
       const engine=new CompanionEngine({settings:this.settings,policy:new ConversationPolicy(this.settings),now:this.now,
         generate:async(...args)=>{try{return await this.generate(...args);}catch(error){throw new Error(this.safeError(error,'AI 请求失败'));}},
         send:(text,meta)=>this.send(text,meta),
+        onLimit:()=>{if(this.engine===engine)this.clearAudio();},
         emit:state=>{if(this.session?.id===session.id&&this.engine===engine)this.publish(state);},
       });
       this.engine=engine;

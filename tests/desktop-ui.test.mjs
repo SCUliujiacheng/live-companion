@@ -215,10 +215,12 @@ test('saving AI setup from ordinary mode preserves saved professional tuning eve
   try{
     await page.locator('#room-notes').fill('主播喜欢甜食');
     await page.locator('#min-interval').fill('75');
+    await page.locator('#send-limit').fill('7');
     await page.locator('#save-settings').click();
     await page.waitForFunction(()=>window.__desktopTest.saved?.minIntervalSec===75);
     await page.locator('#room-notes').fill('未保存的草稿');
     await page.locator('#min-interval').fill('0');
+    await page.locator('#send-limit').fill('0');
     await page.locator('input[name="interface-mode"][value="basic"]').check();
     await selectCommittedAIMode(page,'api');
     await page.locator('#chat-api-key').fill('test-only');
@@ -227,5 +229,6 @@ test('saving AI setup from ordinary mode preserves saved professional tuning eve
     const saved=await page.evaluate(()=>window.__desktopTest.saved);
     assert.equal(saved.roomNotes,'主播喜欢甜食');
     assert.equal(saved.minIntervalSec,75);
+    assert.equal(saved.sendLimit,7);
   }finally{await browser.close();}
 });

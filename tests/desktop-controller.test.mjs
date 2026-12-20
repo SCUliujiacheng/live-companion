@@ -218,3 +218,78 @@ test('settings connection tests use the same isolated fetch as live API calls', 
   assert.equal((await h.controller.command('test-api',{kind:'transcription'})).ok,true);
   assert.deepEqual(calls.map(([url]) => new URL(url).pathname), ['/v1/chat/completions','/v1/models']);
 });
+
+const oneSend = {
+  loadSettings:async()=>normalizeSettings({sendLimit:1}),
+  validateProviders:async()=>{},
+};
+
+test('an automatic session stops generating and aborts queued transcription at its send limit',async t=>{
+  const pending=deferred();
+  let segments=0,signal;
+  const h=await started(t,{...oneSend,transcribe:async(s,b,o)=>{
+    if(++segments===1)return '我都是攒两顿的碗一起洗';
+    signal=o.signal;return pending.promise;
+  }},'auto');
+  await voice(h);
+  const transcribing=h.controller.onSegment(new Blob(['wav']),{at:h.time()});
+  await h.controller.onSegment(new Blob(['queued']),{at:h.time()});
+  h.advance(5000);await h.controller.tick();
+  assert.equal(signal.aborted,true);
+  pending.resolve('新话题不能触发接话');
+  assert.equal(await transcribing,false);
+  assert.equal(h.controller.state.status,'paused');
+  assert.equal(h.controller.state.sendAttempts,1);
+  assert.equal(h.controller.state.sentCount,1);
+  assert.match((await h.controller.command('resume')).error,/上限/);
+  h.advance(60000);await voice(h);await h.controller.tick();
+  assert.equal(segments,2);
+  assert.equal(h.calls.filter(c=>c.type==='send').length,1);
+  await h.controller.command('stop');
+  assert.equal((await h.controller.command('start',{mode:'review'})).ok,true);
+  assert.equal(h.controller.state.sendAttempts,0);
+  assert.equal(h.controller.state.sentCount,0);
+  assert.equal(h.controller.state.sendLimit,1);
+});
+
+test('review mode counts the attempt even if the acknowledgement is lost',async t=>{
+  const h=await started(t,{...oneSend,roomCommand:async type=>type==='send'?{ok:false,uncertain:true,error:'未确认'}:{ok:true}});
+  await voice(h);
+  assert.equal((await h.controller.command('send-now')).ok,false);
+  assert.equal(h.controller.state.sentCount,0);
+  assert.equal(h.controller.state.sendAttempts,1);
+  assert.equal(h.controller.state.error,'未确认');
+  assert.match((await h.controller.command('resume')).error,/上限/);
+  assert.match((await h.controller.command('send-now')).error,/上限/);
+});
+
+test('pause and late acknowledgement cannot reopen a spent session',async t=>{
+  const pending=deferred();
+  const h=await started(t,{...oneSend,roomCommand:async type=>type==='send'?pending.promise:{ok:true}});
+  await voice(h);
+  const sending=h.controller.command('send-now');
+  await h.controller.command('pause');
+  assert.match((await h.controller.command('resume')).error,/上限/);
+  pending.resolve({ok:true});
+  assert.equal((await sending).ok,false);
+  assert.equal(h.controller.state.status,'paused');
+  assert.equal(h.controller.state.sendAttempts,1);
+  assert.equal(h.controller.state.sentCount,0);
+});
+
+test('cancelling before dispatch leaves the full budget, including after pause and resume',async t=>{
+  const h=await started(t,oneSend,'auto');
+  await voice(h);
+  assert.ok(h.controller.state.pending);
+  await h.controller.command('cancel');
+  await h.controller.command('pause');
+  assert.equal((await h.controller.command('resume')).ok,true);
+  assert.equal(h.controller.state.sendAttempts,0);
+  assert.equal(h.controller.state.status,'listening');
+});
+
+test('send limit defaults to unlimited and constrains explicit budgets',()=>{
+  assert.equal(normalizeSettings({}).sendLimit,0);
+  assert.equal(normalizeSettings({sendLimit:'9'}).sendLimit,9);
+  assert.equal(normalizeSettings({sendLimit:1000}).sendLimit,999);
+});

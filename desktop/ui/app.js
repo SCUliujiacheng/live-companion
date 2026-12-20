@@ -72,7 +72,7 @@ function renderBasic() {
   $('basic-ai-settings').hidden = Boolean(step.active) || step.action === 'settings';
   const count = panelState?.sentCount || 0;
   $('basic-count').hidden = !step.active && !count;
-  const sent = `已发送 ${count} 条`;
+  const sent = panelState?.sendSummary || '已发送 0 条';
   if ($('basic-count').textContent !== sent) $('basic-count').textContent = sent;
 }
 

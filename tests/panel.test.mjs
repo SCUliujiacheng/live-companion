@@ -59,7 +59,7 @@ test('panel waits for late settings before allowing edits and preserves edits af
     await assert.rejects(page.locator('#chat-base-url').fill('https://early-edit.test/v1', { timeout: 200 }), /Timeout/);
 
     const settings = {
-      ...DEFAULT_SETTINGS,
+      ...DEFAULT_SETTINGS, sendLimit: 8,
       chat: { baseUrl: 'https://saved-chat.test/v1', model: 'saved-chat-model', apiKey: 'test-only-chat-key' },
       transcription: { baseUrl: 'https://saved-audio.test/v1', model: 'saved-audio-model', apiKey: 'test-only-audio-key' },
     };
@@ -68,6 +68,8 @@ test('panel waits for late settings before allowing edits and preserves edits af
     assert.equal(await page.locator('#chat-base-url').isDisabled(), false);
     assert.equal(await page.locator('#chat-base-url').inputValue(), settings.chat.baseUrl);
     assert.equal(await page.locator('#chat-model').inputValue(), settings.chat.model);
+    assert.equal(await page.locator('#send-limit').inputValue(), '8');
+    await page.locator('#send-limit').fill('3');
     await page.locator('#chat-base-url').fill('https://new-chat.test/v1');
     await page.locator('#chat-api-key').fill('test-only-new-chat-key');
     await page.locator('#chat-model').fill('new-chat-model');
@@ -79,6 +81,13 @@ test('panel waits for late settings before allowing edits and preserves edits af
     }));
     assert.equal(result.save.settings.chat.baseUrl, 'https://new-chat.test/v1');
     assert.equal(result.save.settings.chat.model, 'new-chat-model');
+    assert.equal(result.save.settings.sendLimit, 3);
+    await page.evaluate(() => window.__panelTest.emitState({
+      status: 'paused', mode: 'auto', sentCount: 2, sendLimit: 3, sendAttempts: 3,
+    }));
+    assert.equal(await page.locator('#sent-count').textContent(), '已发送 2 条 · 剩余 0 次');
+    assert.equal(await page.locator('#pause-button').isDisabled(), true);
+    assert.equal(await page.locator('#stop-button').isEnabled(), true);
     assert.equal(result.save.settings.transcription.baseUrl, settings.transcription.baseUrl);
     assert.deepEqual(result.permissions, [{ origins: ['https://new-chat.test/*', 'https://saved-audio.test/*'] }]);
   } finally { await browser.close(); }

@@ -63,6 +63,7 @@ function fillSettings(settings) {
   $('style').value = style;
   $('room-notes').value = savedSettings.roomNotes;
   $('min-interval').value = savedSettings.minIntervalSec;
+  $('send-limit').value = savedSettings.sendLimit;
   $('countdown').value = savedSettings.countdownSec;
   $('max-length').value = savedSettings.maxLength;
   $('remember-keys').checked = Boolean(savedSettings.rememberKeys);
@@ -72,6 +73,7 @@ function collectSettings() {
   const settings = {
     nickname: $('nickname').value.trim(), style: $('style').value,
     roomNotes: $('room-notes').value.trim(), minIntervalSec: Number($('min-interval').value),
+    sendLimit: Number($('send-limit').value),
     countdownSec: Number($('countdown').value), maxLength: Number($('max-length').value),
     rememberKeys: $('remember-keys').checked,
   };
@@ -84,7 +86,7 @@ function collectSettings() {
   }
   if (usesAccountAI()) settings.rememberKeys = savedSettings.rememberKeys;
   if (isDesktop && document.body.dataset.interfaceMode === 'basic') {
-    for (const key of ['nickname', 'style', 'roomNotes', 'minIntervalSec', 'countdownSec', 'maxLength']) {
+    for (const key of ['nickname', 'style', 'roomNotes', 'minIntervalSec', 'sendLimit', 'countdownSec', 'maxLength']) {
       settings[key] = savedSettings[key];
     }
   }
@@ -193,6 +195,12 @@ function updateModeDescription() {
     : '搭子准备好回复，由你决定何时发送。';
 }
 
+function sendSummary() {
+  const sent = `已发送 ${Math.max(0, Number(state.sentCount) || 0)} 条`;
+  if (!state.sendLimit || !['listening', 'paused'].includes(state.status)) return sent;
+  return sent + ' · 剩余 ' + Math.max(0, state.sendLimit - state.sendAttempts) + ' 次';
+}
+
 function renderControls() {
   const active = ['starting', 'listening', 'paused'].includes(state.status);
   const disabled = !hasRuntime || !settingsLoaded || actionBusy;
@@ -208,11 +216,12 @@ function renderControls() {
   $('pause-button').hidden = !active;
   $('stop-button').hidden = !active;
   $('start-button').disabled = disabled || settingsBusy || (isDesktop && document.body.dataset.aiReady !== 'true');
-  $('pause-button').disabled = disabled || state.status === 'starting';
+  const capped = state.status === 'paused' && state.sendLimit > 0 && state.sendAttempts >= state.sendLimit;
+  $('pause-button').disabled = disabled || state.status === 'starting' || capped;
   $('stop-button').disabled = disabled;
-  $('pause-button').textContent = state.status === 'starting' ? '正在连接…' : state.status === 'paused' ? '继续陪聊' : '暂停陪聊';
+  $('pause-button').textContent = state.status === 'starting' ? '正在连接…' : capped ? '已达上限' : state.status === 'paused' ? '继续陪聊' : '暂停陪聊';
   $('mode-picker').disabled = active || !settingsLoaded;
-  $('singing-toggle').disabled = disabled || !active || state.status === 'starting';
+  $('singing-toggle').disabled = disabled || !active || state.status === 'starting' || capped;
   $('cancel-button').disabled = disabled || !state.pending;
   $('send-now-button').disabled = disabled || !state.pending || state.status !== 'listening' || state.singing;
   $('save-settings').disabled = !hasRuntime || !settingsLoaded || settingsBusy;
@@ -223,7 +232,7 @@ function renderControls() {
   $('save-settings').textContent = !settingsLoaded ? '正在读取设置…' : settingsBusy ? '正在保存 / 检查…' : '保存设置';
   desktopControlsChanged?.({
     status: state.status, room: state.room, mode: state.mode, error: state.error || state.pausedReason,
-    singing: state.singing, sentCount: state.sentCount || 0, loaded: settingsLoaded, busy: Boolean(actionBusy || settingsBusy), action: actionBusy,
+    singing: state.singing, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(actionBusy || settingsBusy), action: actionBusy,
     hasChatKey: Boolean(savedSettings.chat.apiKey), hasSpeechKey: Boolean(savedSettings.transcription.apiKey),
   });
 }
@@ -330,7 +339,7 @@ function renderState(next) {
     bar.style.height = `${3 + Math.round(level * weight * 15)}px`;
   }
   $('singing-toggle').checked = Boolean(state.singing);
-  $('sent-count').textContent = `已发送 ${Math.max(0, Number(state.sentCount) || 0)} 条`;
+  $('sent-count').textContent = sendSummary();
   if (['starting', 'listening', 'paused'].includes(state.status)) {
     const radio = document.querySelector(`input[name="mode"][value="${state.mode === 'auto' ? 'auto' : 'review'}"]`);
     radio.checked = true;

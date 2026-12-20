@@ -2,19 +2,23 @@ import { hasSpeechContent, supersedesSpeech } from './topic.js';
 
 const SOURCE_LIFETIME_MS = 30_000;
 const CANDIDATE_LIFETIME_MS = 20_000;
+const LIMIT_REACHED = '已达本次发送上限，请结束陪聊后重新开始';
 
 export class CompanionEngine {
-  constructor({settings,policy,generate,send,emit,now=Date.now}) {
-    Object.assign(this,{settings,policy,generate,send,emit,now});
+  constructor({settings,policy,generate,send,emit,onLimit,now=Date.now}) {
+    Object.assign(this,{settings,policy,generate,send,emit,onLimit,now});
     this.epoch=0; this.controller=null; this.topic=null; this.sending=false; this.lastAttempt=-Infinity;
-    this.state={status:'idle',room:null,mode:'review',singing:false,level:0,events:[],logs:[],pending:null,sentCount:0,error:'',activity:'等待开始'};
+    this.state={status:'idle',room:null,mode:'review',singing:false,level:0,events:[],logs:[],pending:null,sentCount:0,sendAttempts:0,sendLimit:settings.sendLimit||0,error:'',activity:'等待开始'};
   }
   publish(){this.emit({...this.state,events:[...this.state.events],logs:[...this.state.logs]});}
   log(text,level='info'){this.state.logs=[...this.state.logs,{id:crypto.randomUUID(),at:this.now(),text,level}].slice(-40);this.publish();}
   start({sessionId,room,mode}) {this.sessionId=sessionId;Object.assign(this.state,{status:'listening',room,mode,error:'',activity:'听主播说话中'});this.publish();}
   invalidate(throughSequence,cooldownMs){this.epoch++;this.controller?.abort();this.controller=null;this.topic=null;this.state.pending=null;this.policy.cancelPending(this.now(),throughSequence,cooldownMs);}
   pause(reason='已暂停接话'){this.invalidate();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
-  resume(){this.invalidate();this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
+  get limitReached(){return this.state.sendLimit>0 && this.state.sendAttempts>=this.state.sendLimit;}
+  resume(){
+    if(this.limitReached)throw new Error(LIMIT_REACHED);
+    this.invalidate();this.state.pausedReason='';this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
   stop(){this.invalidate();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
   cancel(reason='已取消本条回复'){this.invalidate();this.log(reason);}
   setSinging(value){this.invalidate();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
@@ -85,10 +89,14 @@ export class CompanionEngine {
   }
   expire(){this.invalidate(this.topic?.sequence);this.state.activity='继续听新的话题';this.log('话题已过，跳过这条回复');}
   async sendNow(){
+    if(this.limitReached)return {ok:false,error:LIMIT_REACHED};
     const p=this.state.pending;
     if(!p||this.sending||this.state.status!=='listening'||this.state.singing)return {ok:false,error:'没有可发送的回复'};
     if(this.now()>p.expiresAt){this.expire();return {ok:false,error:'回复已过期'};}
-    const epoch=this.epoch;this.sending=true;this.topic=null;this.state.pending=null;this.publish();
+    const epoch=this.epoch;this.sending=true;this.topic=null;this.state.pending=null;
+    // Reserve before handing off. A late, lost or cancelled acknowledgement
+    // cannot prove that the page did not already click the send button.
+    this.state.sendAttempts++;this.publish();
     try{
       const result=await this.send(p.text,{sessionId:this.sessionId,messageId:crypto.randomUUID()});
       if(epoch!==this.epoch)return {ok:false,error:'会话已改变'};
@@ -96,7 +104,16 @@ export class CompanionEngine {
       this.policy.markSent(p.text,this.now());this.state.sentCount++;
       this.state.events=[...this.state.events,{id:crypto.randomUUID(),kind:'self',text:p.text,user:this.settings.nickname||'我',at:this.now()}].slice(-100);
       this.state.activity='已发送，继续听';this.log('已发送一条弹幕');return {ok:true};
-    }catch(error){this.state.error=error.message;this.pause('发送未确认，已暂停；请查看直播间');return {ok:false,error:error.message};}
-    finally{this.sending=false;this.publish();}
+    }catch(error){
+      if(epoch!==this.epoch)return {ok:false,error:'会话已改变'};
+      this.state.error=error.message;this.pause('发送未确认，已暂停；请查看直播间');return {ok:false,error:error.message};
+    }finally{
+      this.sending=false;
+      if(this.limitReached && this.state.status!=='idle'){
+        this.pause(LIMIT_REACHED);
+        this.onLimit?.();
+        this.log(LIMIT_REACHED);
+      }else this.publish();
+    }
   }
 }
