@@ -81,6 +81,26 @@ test('desktop mode switch waits for asynchronous committed radio state', {skip:!
   }finally{await browser.close();}
 });
 
+test('a late home or previous room status cannot replace a typed room after blur', {skip:!playwright},async()=>{
+  const {browser,page}=await openDesktop();
+  try{
+    const input=page.locator('#room-url');
+    await input.fill('34');
+    await page.locator('#open-room-button').focus();
+    await page.evaluate(()=>{
+      window.__desktopTest.roomStatus({url:'https://www.bilibili.com/'});
+      window.__desktopTest.roomStatus({url:'https://live.bilibili.com/999'});
+    });
+    assert.equal(await input.inputValue(),'34');
+    await page.locator('#open-room-button').click();
+    await page.waitForFunction(()=>window.__desktopTest.rooms.length===1);
+    assert.equal(await page.evaluate(()=>window.__desktopTest.rooms[0].payload.url),'https://live.bilibili.com/34');
+    await page.waitForFunction(()=>!document.querySelector('#room-url').disabled);
+    await page.evaluate(()=>window.__desktopTest.roomStatus({url:'https://live.bilibili.com/123'}));
+    assert.equal(await input.inputValue(),'https://live.bilibili.com/123');
+  }finally{await browser.close();}
+});
+
 test('a public blanc URL opens directly and the standard-room action follows the current room status', {skip:!playwright},async()=>{
   const {browser,page}=await openDesktop();
   try{
@@ -148,6 +168,11 @@ test('ordinary home offers automatic start and stop without per-message controls
     assert.equal(await page.locator('#room-url').evaluate(input=>input===document.activeElement),true);
     assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[]);
     await openTestRoom(page);
+    await page.locator('#room-url').fill('789');
+    assert.match(await page.locator('#basic-action').innerText(),/打开直播间/);
+    await page.locator('#room-url').press('Escape');
+    assert.match(await page.locator('#room-url').inputValue(),/12345/);
+    assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[]);
     await page.locator('input[name="interface-mode"][value="pro"]').check();
     await page.locator('input[name="mode"][value="auto"]').check();
     await page.locator('input[name="mode"][value="review"]').check();

@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 const stateListeners = new Set();
 const unsubscribers = [];
 let toolbarBusy = false;
+let roomInputDirty = false;
 let roomStatus = { loggedIn: null, loading: false, url: '', title: '', error: '' };
 let captureGeneration = 0;
 let activeCapture = null;
@@ -45,6 +46,7 @@ function basicStep() {
     return { title, hint, label: '结束陪聊', action: 'stop', active: true };
   }
   if (toolbarBusy || roomStatus.loading) return { label: '正在打开直播间…', hint: '等待直播页面加载。' };
+  if (roomInputDirty) return { label: '打开直播间', hint: '先打开刚输入的房间。按 Esc 可恢复当前地址。', action: 'open' };
   if (validStandardRoomId()) return { label: '打开标准直播页', hint: '切换到标准直播页后即可使用陪聊。', action: 'standard' };
   if (!panel.room?.roomId) return { label: '输入直播间号', hint: '在顶部输入房间号，或粘贴 B 站直播间链接。', action: 'room' };
   if (roomStatus.loggedIn === false) return { label: '刷新登录状态', hint: '请在左侧 B 站页面登录，完成后刷新。', action: 'reopen' };
@@ -217,7 +219,9 @@ function updateRoomStatus(update = {}) {
   roomStatus = { ...roomStatus, ...update };
   if (roomStatus.loading) roomStatus.standardRoomId = '';
   updateToolbarControls();
-  if (update.url && document.activeElement !== $('room-url')) $('room-url').value = update.url;
+  // Focus leaves the URL field before the submit event. A late page or
+  // login status in that interval must not substitute a different room.
+  if (update.url && !roomInputDirty && document.activeElement !== $('room-url')) $('room-url').value = update.url;
   const notice = $('desktop-login-notice');
   notice.hidden = roomStatus.loggedIn === true && !roomStatus.error;
   notice.dataset.error = String(Boolean(roomStatus.error));
@@ -250,6 +254,10 @@ async function roomCommand(type, payload = {}) {
   try {
     const result = await desktop.command(type, payload);
     if (!result?.ok) throw new Error(result?.error || '直播页面操作未完成，请重试。');
+    if (['open-room','open-standard-room','logout-room'].includes(type)) {
+      roomInputDirty = false;
+      $('room-url').value = result.roomStatus?.url || payload.url || roomStatus.url || '';
+    }
     if (result.roomStatus) updateRoomStatus(result.roomStatus);
     else updateRoomStatus({ error: '', ...(payload.url ? { url: payload.url } : {}), ...(type === 'logout-room' ? { loggedIn: false } : {}) });
   } catch (error) {
@@ -318,6 +326,9 @@ if (hasDesktop) {
       sendMessage(message) {
         const { target, type, ...payload } = message || {};
         if (target !== 'background' || typeof type !== 'string') return Promise.resolve({ ok: false, error: '无效的桌面操作' });
+        if (['start','reconnect','resume'].includes(type) && (roomInputDirty || toolbarBusy || roomStatus.loading)) {
+          return Promise.resolve({ ok: false, error: '请先打开并确认直播间，或在地址栏按 Esc 恢复当前地址。' });
+        }
         return Promise.resolve(desktop.command(type, payload)).then(result => {
           if (result?.state) { sessionActive = ['starting', 'listening', 'paused'].includes(result.state.status); renderAI(); }
           return result;
@@ -357,6 +368,17 @@ if (hasDesktop) {
   }
 }
 
+$('room-url').addEventListener('input', () => {
+  roomInputDirty = true;
+  renderBasic();
+});
+$('room-url').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing) return;
+  event.preventDefault();
+  roomInputDirty = false;
+  $('room-url').value = roomStatus.url || '';
+  renderBasic();
+});
 $('room-form').addEventListener('submit', event => {
   event.preventDefault();
   try { void roomCommand('open-room', { url: normalizeRoomUrl($('room-url').value) }); }
@@ -432,6 +454,7 @@ $('basic-action').addEventListener('click', () => {
   if (!panelControls || $('basic-action').disabled) return;
   switch (basicStep().action) {
     case 'room': $('room-url').focus(); $('room-url').select(); break;
+    case 'open': $('room-form').requestSubmit(); break;
     case 'standard': $('standard-room-button').click(); break;
     case 'reopen': void roomCommand('open-room', { url: `https://live.bilibili.com/blanc/${panelState.room.roomId}` }); break;
     case 'retry': void aiCommand('ai-get-state'); break;
