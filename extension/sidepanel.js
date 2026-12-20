@@ -7,6 +7,7 @@ const defaults = DEFAULT_SETTINGS;
 let state = { status: 'idle', room: null, mode: 'review', singing: false, level: 0, events: [], logs: [], pending: null, sentCount: 0, activity: '' };
 let savedSettings = { ...defaults, chat: { ...defaults.chat }, transcription: { ...defaults.transcription } };
 let actionBusy = '';
+let actionSerial = 0;
 let settingsBusy = false;
 let settingsLoaded = !hasRuntime;
 let desktopControlsChanged;
@@ -203,7 +204,8 @@ function sendSummary() {
 
 function renderControls() {
   const active = ['starting', 'listening', 'paused'].includes(state.status);
-  const disabled = !hasRuntime || !settingsLoaded || actionBusy;
+  const disabled = !hasRuntime || !settingsLoaded || Boolean(actionBusy);
+  const cannotInterrupt = disabled && actionBusy !== 'send-now';
   const accountAI = usesAccountAI();
   for (const section of document.querySelectorAll('[data-api-only]')) {
     section.hidden = accountAI || (section.hasAttribute('data-cloud-speech') && usesLocalSpeech());
@@ -217,8 +219,8 @@ function renderControls() {
   $('stop-button').hidden = !active;
   $('start-button').disabled = disabled || settingsBusy || (isDesktop && document.body.dataset.aiReady !== 'true');
   const capped = state.status === 'paused' && state.sendLimit > 0 && state.sendAttempts >= state.sendLimit;
-  $('pause-button').disabled = disabled || state.status === 'starting' || capped;
-  $('stop-button').disabled = disabled;
+  $('pause-button').disabled = cannotInterrupt || state.status === 'starting' || capped;
+  $('stop-button').disabled = cannotInterrupt;
   $('pause-button').textContent = state.status === 'starting' ? '正在连接…' : capped ? '已达上限' : state.status === 'paused' ? '继续陪聊' : '暂停陪聊';
   $('mode-picker').disabled = active || !settingsLoaded;
   $('singing-toggle').disabled = disabled || !active || state.status === 'starting' || capped;
@@ -232,7 +234,7 @@ function renderControls() {
   $('save-settings').textContent = !settingsLoaded ? '正在读取设置…' : settingsBusy ? '正在保存 / 检查…' : '保存设置';
   desktopControlsChanged?.({
     status: state.status, room: state.room, mode: state.mode, error: state.error || state.pausedReason,
-    singing: state.singing, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(actionBusy || settingsBusy), action: actionBusy,
+    singing: state.singing, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(cannotInterrupt || settingsBusy), action: actionBusy,
     hasChatKey: Boolean(savedSettings.chat.apiKey), hasSpeechKey: Boolean(savedSettings.transcription.apiKey),
   });
 }
@@ -359,20 +361,25 @@ function renderState(next) {
 }
 
 async function runAction(type, payload = {}) {
-  if (actionBusy || !settingsLoaded) return;
+  const interrupt = actionBusy === 'send-now' && ['pause', 'stop'].includes(type);
+  if ((actionBusy && !interrupt) || !settingsLoaded) return;
+  const serial = ++actionSerial;
   actionBusy = type;
   renderControls();
   try {
     const result = await command(type, payload);
+    if (serial !== actionSerial) return;
     if (result.state) renderState(result.state);
     if (result.message) announce(result.message);
     const snapshot = await command('get-state');
-    renderState(snapshot.state);
+    if (serial === actionSerial) renderState(snapshot.state);
   } catch (error) {
-    announce(error.message, 'error');
+    if (serial === actionSerial) announce(error.message, 'error');
   } finally {
-    actionBusy = '';
-    renderControls();
+    if (serial === actionSerial) {
+      actionBusy = '';
+      renderControls();
+    }
   }
 }
 
@@ -407,7 +414,26 @@ if (isDesktop) window.addEventListener('desktop-ai-state', renderControls);
 $('pause-button').addEventListener('click', () => { void runAction(state.status === 'paused' ? 'resume' : 'pause'); });
 $('stop-button').addEventListener('click', () => { void runAction('stop'); });
 $('cancel-button').addEventListener('click', () => { void runAction('cancel'); });
-$('send-now-button').addEventListener('click', () => { void runAction('send-now'); });
+// Approve exactly the sentence visible when the gesture began. A new
+// candidate can arrive between pointerdown / Space and button activation.
+const sendButton = $('send-now-button');
+let pressedId;
+sendButton.addEventListener('pointerdown', () => { pressedId = state.pending?.id; });
+sendButton.addEventListener('keydown', event => {
+  if (event.key === ' ' || event.key === 'Enter') {
+    if (event.repeat) event.preventDefault();
+    else pressedId = state.pending?.id;
+  }
+});
+sendButton.addEventListener('click', () => {
+  const candidateId = pressedId ?? state.pending?.id;
+  pressedId = undefined;
+  if (!candidateId || candidateId !== state.pending?.id) {
+    announce('候选已更新，请核对新回复后再发送。', 'error');
+    return;
+  }
+  void runAction('send-now', { candidateId });
+});
 $('singing-toggle').addEventListener('change', (event) => { void runAction('singing', { value: event.target.checked }); });
 for (const radio of document.querySelectorAll('input[name="mode"]')) radio.addEventListener('change', () => {
   if (isDesktop) preferredDesktopMode = selectedMode();

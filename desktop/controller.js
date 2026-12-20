@@ -20,7 +20,7 @@ function normalizeRoom(room){
  *
  * Dependencies:
  * loadSettings() -> full settings; saveSettings(settings); clearSettings();
- * roomCommand(type, {sessionId, roomId?, text?, messageId?}) -> {ok,error?};
+ * roomCommand(type, {sessionId, roomId?, text?, messageId?, expiresAt?}) -> {ok,error?};
  * captureStart(sessionId: string) -> {ok,error?}; captureStop(); emit(state).
  * Main must reject untrusted IPC senders before invoking these methods.
  *
@@ -249,7 +249,7 @@ export class DesktopController {
           if(!this.engine||!this.session)throw new Error('尚未开始监听');if(this.captureFailed)throw new Error('音频连接已结束，请先结束，再重新开始监听');
           this.clearAudio();this.voiceReady=false;this.audioErrors=0;this.engine.resume();return {ok:true};
         }
-        case 'send-now':if(!this.engine)throw new Error('尚未开始监听');return await this.engine.sendNow();
+        case 'send-now':if(!this.engine)throw new Error('尚未开始监听');return await this.engine.sendNow(payload.candidateId);
         default:throw new Error('未知操作');
       }
     }catch(error){return {ok:false,error:this.safeError(error)};}

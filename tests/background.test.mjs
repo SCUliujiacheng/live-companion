@@ -72,3 +72,30 @@ test('cancel blocks a send initiated while cancellation acknowledgement is pendi
   assert.equal(sent.filter(m=>m.type==='send').length,0);
   releasePublish();assert.equal((await cancel).ok,true);delete globalThis.chrome;
 });
+
+test('worker keeps review IDs, expiry and self messages intact across extension contexts', async t=>{
+  let handler;
+  const offscreen=[],room=[];
+  const stored={activeSession:{id:'session',tabId:7,roomId:'123'},state:{status:'listening',singing:false}};
+  const area={setAccessLevel:async()=>{},get:async()=>stored};
+  const event={addListener(){}};
+  globalThis.chrome={
+    runtime:{id:'unit',getURL:p=>'chrome-extension://unit/'+p,onMessage:{addListener:fn=>{handler=fn;}},
+      getContexts:async()=>[{}],sendMessage:async msg=>{offscreen.push(msg);return {ok:true};}},
+    storage:{local:area,session:area},action:{onClicked:event},
+    tabs:{onRemoved:event,onUpdated:event,get:async()=>({id:7,url:'https://live.bilibili.com/123'}),
+      sendMessage:async(_id,msg)=>{room.push(msg);return {ok:true};}}
+  };
+  t.after(()=>{delete globalThis.chrome;});
+  await import('../extension/background.js?case=review-forward');
+  const invoke=(message,sender)=>new Promise(resolve=>handler({target:'background',...message},{id:'unit',...sender},resolve));
+  await invoke({type:'send-now',candidateId:'reviewed'},{url:'chrome-extension://unit/sidepanel.html'});
+  assert.equal(offscreen[0].candidateId,'reviewed');
+  const expiresAt=Date.now()+10_000;
+  await invoke({type:'send',sessionId:'session',messageId:'reviewed',expiresAt,text:'这一句'},{url:'chrome-extension://unit/offscreen.html'});
+  assert.equal(room[0].expiresAt,expiresAt);
+  assert.equal(room[0].messageId,'reviewed');
+  await invoke({type:'room-events',sessionId:'session',events:[{text:'上一句',kind:'self'},{text:'下一句',kind:'speech'}]},
+    {tab:{id:7},url:'https://live.bilibili.com/123'});
+  assert.deepEqual(offscreen.at(-1).events.map(e=>e.kind),['self','chat']);
+});

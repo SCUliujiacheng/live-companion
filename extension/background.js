@@ -103,7 +103,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       if(!activeSession||sender.tab.id!==activeSession.tabId||message.sessionId!==activeSession.id)return {ok:false};
       if(message.type==='room-gone')return stop();
       if(message.type==='room-events'){
-        const events=(Array.isArray(message.events)?message.events:[]).slice(-30).map(e=>({id:String(e.id||crypto.randomUUID()).slice(0,120),kind:'chat',text:String(e.text||'').slice(0,500),user:String(e.user||'').slice(0,80),at:Date.now()}));
+        const events=(Array.isArray(message.events)?message.events:[]).slice(-30).map(e=>({id:String(e.id||crypto.randomUUID()).slice(0,120),kind:e.kind==='self'?'self':'chat',text:String(e.text||'').slice(0,500),user:String(e.user||'').slice(0,80),at:Date.now()}));
         return off('events',{sessionId:activeSession.id,events});
       }
       return {ok:false};
@@ -119,7 +119,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
         const tab=roomOf(await chrome.tabs.get(session.tabId));
         if(blockedSends||version!==sendEpoch||activeSession?.id!==session.id||state.status!=='listening'||state.singing)return {ok:false,error:'发送已取消'};
         if(!tab||tab.roomId!==session.roomId)return {ok:false,error:'直播间已切换'};
-        return chrome.tabs.sendMessage(tab.tabId,{target:'content',type:'send',sessionId:session.id,text:message.text,messageId:message.messageId});
+        return chrome.tabs.sendMessage(tab.tabId,{target:'content',type:'send',sessionId:session.id,text:message.text,messageId:message.messageId,expiresAt:message.expiresAt});
       }
       return {ok:false};
     }
@@ -152,7 +152,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
           return await off(message.type,{value:message.value});
         }finally{blockedSends--;}
       }
-      case 'resume':case 'send-now':return off(message.type);
+      case 'resume':return off(message.type);
+      case 'send-now':return off(message.type,{candidateId:message.candidateId});
       case 'test-api':{
         if(activeSession)throw new Error('请先停止监听再测试 API');
         const settings=await config();

@@ -119,7 +119,7 @@ test('desktop late room attach is detached after cancellation',async t=>{
 test('desktop cancellation while a send awaits confirmation cannot mark it sent',async t=>{
   const delivered=deferred();const calls=[];
   const h=await started(t,{roomCommand:async(type,payload)=>{calls.push({type,...payload});return type==='send'?delivered.promise:{ok:true};}});
-  await voice(h);const sending=h.controller.command('send-now');await flush();
+  await voice(h);const sending=h.controller.command('send-now',{candidateId:h.controller.state.pending?.id});await flush();
   await h.controller.command('cancel');delivered.resolve({ok:true});
   assert.equal((await sending).ok,false);assert.equal(h.controller.state.sentCount,0);assert.equal(h.controller.state.pending,null);
   assert.ok(calls.some(call=>call.type==='cancel-send'));
@@ -255,19 +255,19 @@ test('an automatic session stops generating and aborts queued transcription at i
 test('review mode counts the attempt even if the acknowledgement is lost',async t=>{
   const h=await started(t,{...oneSend,roomCommand:async type=>type==='send'?{ok:false,uncertain:true,error:'未确认'}:{ok:true}});
   await voice(h);
-  assert.equal((await h.controller.command('send-now')).ok,false);
+  assert.equal((await h.controller.command('send-now',{candidateId:h.controller.state.pending?.id})).ok,false);
   assert.equal(h.controller.state.sentCount,0);
   assert.equal(h.controller.state.sendAttempts,1);
   assert.equal(h.controller.state.error,'未确认');
   assert.match((await h.controller.command('resume')).error,/上限/);
-  assert.match((await h.controller.command('send-now')).error,/上限/);
+  assert.match((await h.controller.command('send-now',{candidateId:h.controller.state.pending?.id})).error,/上限/);
 });
 
 test('pause and late acknowledgement cannot reopen a spent session',async t=>{
   const pending=deferred();
   const h=await started(t,{...oneSend,roomCommand:async type=>type==='send'?pending.promise:{ok:true}});
   await voice(h);
-  const sending=h.controller.command('send-now');
+  const sending=h.controller.command('send-now',{candidateId:h.controller.state.pending?.id});
   await h.controller.command('pause');
   assert.match((await h.controller.command('resume')).error,/上限/);
   pending.resolve({ok:true});
@@ -292,4 +292,24 @@ test('send limit defaults to unlimited and constrains explicit budgets',()=>{
   assert.equal(normalizeSettings({}).sendLimit,0);
   assert.equal(normalizeSettings({sendLimit:'9'}).sendLimit,9);
   assert.equal(normalizeSettings({sendLimit:1000}).sendLimit,999);
+});
+
+test('only the exact reviewed suggestion may be sent, even across restarts', async t=>{
+  const h=await started(t);
+  await voice(h);
+  const old=h.controller.state.pending.id;
+  await h.controller.command('stop');
+  await h.controller.command('start',{mode:'review'});
+  await voice(h);
+  const active=h.controller.state.pending;
+  for (const payload of [{candidateId:old}, {}, {candidateId:'unknown'}]) {
+    assert.equal((await h.controller.command('send-now',payload)).ok,false);
+    assert.equal(h.controller.state.sendAttempts,0);
+    assert.deepEqual(h.controller.state.pending,active);
+  }
+  assert.equal((await h.controller.command('send-now',{candidateId:active.id})).ok,true);
+  const sends=h.calls.filter(c=>c.type==='send');
+  assert.equal(sends.length,1);
+  assert.equal(sends[0].messageId,active.id);
+  assert.equal(sends[0].expiresAt,active.expiresAt);
 });

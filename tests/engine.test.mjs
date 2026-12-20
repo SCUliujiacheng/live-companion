@@ -39,7 +39,7 @@ test('ongoing commentary permits both review and auto replies from a live snapsh
     h.advance(5000);
     h.engine.addEvents([{id:'3',kind:'speech',text:'都洗完再去买菜',at:109000}]);
     await h.engine.tick();
-    if(mode==='review'){assert.equal(h.sent.length,0);await h.engine.sendNow();}
+    if(mode==='review'){assert.equal(h.sent.length,0);await h.engine.sendNow(h.engine.state.pending?.id);}
     assert.deepEqual(h.sent,[reply.text]);
   }
 });
@@ -71,7 +71,7 @@ test('expires a pending answer against the source time even before its own timer
   await h.engine.tick();
   assert.equal(h.engine.state.pending?.expiresAt,116000);
   h.advance(17000);
-  assert.equal((await h.engine.sendNow()).ok,false);
+  assert.equal((await h.engine.sendNow(h.engine.state.pending?.id)).ok,false);
   assert.equal(h.engine.state.pending,null);
   assert.deepEqual(h.sent,[]);
 });
@@ -216,5 +216,5 @@ test('uncertain send pauses and is never automatically retried',async()=>{
 });
 test('review mode never sends on timer, and stop makes send-now inert',async()=>{
   const h=harness(async()=>reply); h.engine.state.mode='review'; h.engine.addEvents([{id:'1',kind:'speech',text:'洗碗',at:100000}]);await h.engine.tick();
-  h.advance(6000);await h.engine.tick();assert.equal(h.sent.length,0);h.engine.stop();await h.engine.sendNow();assert.equal(h.sent.length,0);
+  h.advance(6000);await h.engine.tick();assert.equal(h.sent.length,0);h.engine.stop();await h.engine.sendNow(h.engine.state.pending?.id);assert.equal(h.sent.length,0);
 });

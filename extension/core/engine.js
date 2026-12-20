@@ -53,8 +53,8 @@ export class CompanionEngine {
     if(this.state.status!=='listening'||this.state.singing||this.sending)return;
     const now=this.now();
     if(this.state.pending){
-      if(now>this.state.pending.expiresAt){this.expire();return;}
-      if(this.state.mode==='auto'&&now>=this.state.pending.dueAt)await this.sendNow();
+      if(now>=this.state.pending.expiresAt){this.expire();return;}
+      if(this.state.mode==='auto'&&now>=this.state.pending.dueAt)await this.sendNow(this.state.pending.id);
       return;
     }
     if(this.controller||now-this.lastAttempt<3500||!this.policy.canGenerate(now))return;
@@ -76,7 +76,7 @@ export class CompanionEngine {
       if(createdAt>topic.expiresAt){this.expire();return;}
       const decision=this.policy.consider(candidate,createdAt,topic.sequence);
       if(decision.ok){
-        this.state.pending={text:decision.text,reason:decision.reason,createdAt,dueAt:createdAt+this.settings.countdownSec*1000,expiresAt:Math.min(topic.expiresAt,createdAt+CANDIDATE_LIFETIME_MS)};
+        this.state.pending={id:crypto.randomUUID(),text:decision.text,reason:decision.reason,createdAt,dueAt:createdAt+this.settings.countdownSec*1000,expiresAt:Math.min(topic.expiresAt,createdAt+CANDIDATE_LIFETIME_MS)};
         this.state.activity=this.state.mode==='auto'?'准备接话，可随时取消':'回复已准备好，等你发送';
         this.log(`候选：${decision.text}`);
       }else{
@@ -88,17 +88,18 @@ export class CompanionEngine {
     }finally{if(this.controller===controller)this.controller=null;this.publish();}
   }
   expire(){this.invalidate(this.topic?.sequence);this.state.activity='继续听新的话题';this.log('话题已过，跳过这条回复');}
-  async sendNow(){
+  async sendNow(candidateId){
     if(this.limitReached)return {ok:false,error:LIMIT_REACHED};
     const p=this.state.pending;
     if(!p||this.sending||this.state.status!=='listening'||this.state.singing)return {ok:false,error:'没有可发送的回复'};
-    if(this.now()>p.expiresAt){this.expire();return {ok:false,error:'回复已过期'};}
+    if(!p.id||candidateId!==p.id)return {ok:false,error:'候选已更新，请核对新回复后再发送'};
+    if(this.now()>=p.expiresAt){this.expire();return {ok:false,error:'回复已过期'};}
     const epoch=this.epoch;this.sending=true;this.topic=null;this.state.pending=null;
     // Reserve before handing off. A late, lost or cancelled acknowledgement
     // cannot prove that the page did not already click the send button.
     this.state.sendAttempts++;this.publish();
     try{
-      const result=await this.send(p.text,{sessionId:this.sessionId,messageId:crypto.randomUUID()});
+      const result=await this.send(p.text,{sessionId:this.sessionId,messageId:p.id,expiresAt:p.expiresAt});
       if(epoch!==this.epoch)return {ok:false,error:'会话已改变'};
       if(!result?.ok){this.state.error=result?.error||'发送结果不确定';this.pause('发送未确认，已暂停；请查看直播间');this.log(this.state.error,'error');return result;}
       this.policy.markSent(p.text,this.now());this.state.sentCount++;

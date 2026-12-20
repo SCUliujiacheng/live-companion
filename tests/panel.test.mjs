@@ -136,3 +136,25 @@ test('native smoke readiness rejects a previous session’s hidden candidate and
     await waitForPendingCandidate(page,{mode:'auto',timeout:1000});
   } finally { await browser.close(); }
 });
+
+test('approval follows the reviewed reply and pause stays available during delivery', { skip: !playwright }, async () => {
+  const {browser,page}=await openPanel();
+  try {
+    await page.evaluate(settings=>window.__panelTest.releaseBootstrap({ok:true,settings,state:{status:'listening',mode:'review',events:[],logs:[],pending:{id:'old',text:'第一条',dueAt:Date.now()+5000}}}),DEFAULT_SETTINGS);
+    await page.waitForFunction(()=>document.body.dataset.ready==='true');
+    await page.locator('#close-settings').click();
+    const send=page.locator('#send-now-button');
+    await send.hover();
+    await page.mouse.down();
+    await page.evaluate(()=>window.__panelTest.emitState({pending:{id:'new',text:'第二条',dueAt:Date.now()+5000}}));
+    await page.mouse.up();
+    const sent=()=>page.evaluate(()=>window.__panelTest.requests.filter(m=>m.type==='send-now'));
+    assert.equal((await sent()).length,0,'mouse up cannot approve a replacement');
+    await send.click({timeout:2000});
+    assert.deepEqual((await sent()).map(m=>m.candidateId),['new']);
+    assert.equal(await page.locator('#pause-button').isEnabled(),true);
+    assert.equal(await page.locator('#stop-button').isEnabled(),true);
+    await page.locator('#pause-button').click();
+    assert.equal(await page.evaluate(()=>window.__panelTest.requests.some(m=>m.type==='pause')),true);
+  } finally {await browser.close();}
+});

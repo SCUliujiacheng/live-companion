@@ -76,6 +76,7 @@ if (desktopRoomMainFrame) {
       }
       message[key] = payload[key];
     }
+    if (type === 'send' && Number.isSafeInteger(payload.expiresAt)) message.expiresAt = payload.expiresAt;
     if (type === 'attach' && typeof payload.viewerUid === 'string' && /^[1-9]\d{0,19}$/.test(payload.viewerUid)) {
       message.viewerUid = payload.viewerUid;
     }

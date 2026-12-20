@@ -17,7 +17,7 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
       window.emitted = [];
       window.chrome = { runtime: { id: 'test-extension', onMessage: { addListener(listener) { window.receive = listener; } }, sendMessage(message) { window.emitted.push(message); return Promise.resolve(); } } };
       window.command = message => new Promise(resolve => {
-        const asynchronous = window.receive({ target: 'content', ...message }, { id: 'test-extension' }, resolve);
+        const asynchronous = window.receive({ target: 'content', expiresAt:Date.now()+10_000, ...message }, { id: 'test-extension' }, resolve);
         if (asynchronous !== true) resolve({ ok: false, error: 'Unhandled command' });
       });
     });
@@ -54,6 +54,21 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     assert.equal(await page.evaluate(() => window.clickCount), 0);
     await page.locator('textarea').fill('');
     await page.locator('textarea').evaluate(element => element.blur());
+    const stale = await command({ type:'send', sessionId:'one', messageId:'expired', text:'过期', expiresAt:Date.now()-1 });
+    assert.equal(stale.ok,false);
+    assert.equal(await page.evaluate(()=>window.clickCount),0);
+    const stalled = await page.evaluate(async()=>{
+      const expiresAt=Date.now()+10_000;
+      const now=Date.now;
+      try {
+        const sent=window.command({type:'send',sessionId:'one',messageId:'suspend',text:'挂起后不发送',expiresAt});
+        Date.now=()=>expiresAt+1;
+        return await sent;
+      } finally {Date.now=now;}
+    });
+    assert.equal(stalled.ok,false);
+    assert.equal(await page.evaluate(()=>window.clickCount),0);
+    assert.equal(await draft.inputValue(),'');
     const cancelled = command({ type: 'send', sessionId: 'one', messageId: 'cancel-before-click', text: '这条应被取消' });
     await page.waitForTimeout(20);
     const cancelResult = await command({ type: 'cancel-send', sessionId: 'one' });
@@ -204,6 +219,15 @@ test('DOM adapter reads only new chat and refuses occupied, duplicate, off-room,
     assert.equal(await page.evaluate(() => window.clickCount), 3);
     await draft.fill('');
     await draft.evaluate(input => input.blur());
+    await draft.evaluate(input=>input.addEventListener('input',()=>{
+      document.querySelector('.user-panel-ctnr a').href='https://space.bilibili.com/987';
+    },{once:true}));
+    const switched=await command({type:'send',sessionId:'desktop',messageId:'switched',text:'已换号'});
+    assert.equal(switched.ok,false);
+    assert.match(switched.error,/账号/);
+    assert.equal(await page.evaluate(()=>window.clickCount),3);
+    assert.equal(await draft.inputValue(),'');
+    await page.evaluate(()=>{document.querySelector('.user-panel-ctnr a').href='https://space.bilibili.com/456';});
     const iconResult = await command({ type: 'send', sessionId: 'desktop', messageId: 'icon-send', text: '这回合节奏真紧' });
     assert.equal(iconResult.ok, true, iconResult.error);
     assert.equal(await page.evaluate(() => window.ownEchoArrived), true, 'a conflicting nonzero UID cannot confirm a send, even with the same nickname and text');

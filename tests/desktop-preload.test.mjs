@@ -31,10 +31,10 @@ async function preload({ url = 'https://live.bilibili.com/12345', mainFrame = tr
 
 test('desktop preload bridges allowed commands and async responses without exposing a page API', async () => {
   const fixture = await preload();
-  fixture.command({ requestId: 'request-one', type: 'send', payload: { sessionId: 'session-one', messageId: 'message-one', text: '自然接话', target: 'dangerous', apiKey: 'not-forwarded' } });
+  fixture.command({ requestId: 'request-one', type: 'send', payload: { sessionId: 'session-one', messageId: 'message-one', expiresAt: 1800000000000, text: '自然接话', target: 'dangerous', apiKey: 'not-forwarded' } });
   await Promise.resolve();
   const observed = structuredClone(fixture.context.observedCommand);
-  assert.deepEqual(observed, { message: { target: 'content', type: 'send', sessionId: 'session-one', messageId: 'message-one', text: '自然接话' }, sender: { id: 'desktop-room' } });
+  assert.deepEqual(observed, { message: { target: 'content', type: 'send', sessionId: 'session-one', messageId: 'message-one', expiresAt: 1800000000000, text: '自然接话' }, sender: { id: 'desktop-room' } });
   assert.deepEqual(fixture.sent, [{ channel: 'room-result', message: { requestId: 'request-one', result: { ok: true } } }]);
   assert.equal(vm.runInContext('globalThis.chrome', fixture.context), undefined);
   assert.equal(vm.runInContext('window.electronAPI', fixture.context), undefined);

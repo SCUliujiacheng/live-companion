@@ -160,6 +160,7 @@
   async function send(message) {
     const sendGeneration = cancelGeneration;
     if (!stillInRoom() || message.sessionId !== session?.id) return { ok: false, error: '直播间或监听会话已改变' };
+    if (!Number.isSafeInteger(message.expiresAt) || Date.now() >= message.expiresAt) return {ok:false,error:'候选已过期，已取消发送'};
     if (!validId(message.messageId)) return { ok: false, error: '缺少有效的发送编号' };
     const dedupId = `${message.sessionId}\u0000${message.messageId}`;
     if (sentIds.has(dedupId)) return { ok: false, error: '此消息已经尝试发送，不能自动重试' };
@@ -168,7 +169,13 @@
     if (inFlight) return { ok: false, error: '上一条消息仍在确认中' };
     const text = typeof message.text === 'string' ? message.text.trim() : '';
     if (!text || [...text].length > 80 || /[\r\n\u0000-\u001f]/.test(text)) return { ok: false, error: '弹幕须为 1–80 字的单行文字' };
-    if (!session.viewerUid) session.viewerUid = currentViewerUid();
+    const accountChanged = () => {
+      const current = currentViewerUid();
+      if (!session.viewerUid) session.viewerUid = current;
+      return current && current !== session.viewerUid;
+    };
+    const changed = { ok: false, error: '直播间账号已改变，请核对账号后重新开始陪聊' };
+    if (accountChanged()) return changed;
     if (!session.viewerUid && !session.nickname) return { ok: false, error: '无法从直播页确认你的账号。请在 AI 设置中填写准确的 B 站昵称后重新开始陪聊。' };
     const composer = findComposer(true);
     if (!composer) return { ok: false, error: '无法唯一识别弹幕输入框和发送按钮，请检查登录状态或页面布局' };
@@ -234,6 +241,13 @@
           operation.cancel();
           break;
         }
+        // The renderer can sleep while a draft is visible. Recheck at the
+        // last possible moment, before a ready button gets a chance to submit.
+        if (accountChanged()) { complete(changed); break; }
+        if (Date.now() >= message.expiresAt || Date.now() >= readyBy) {
+          complete({ ok:false, error:'发送等待超时，已取消发送' });
+          break;
+        }
         const ready = findComposer();
         if (ready?.input === input && !disabled(ready.button)) {
           operation.clicked = true;
@@ -242,7 +256,6 @@
           if (!finished) timer = setTimeout(() => complete({ ok: false, error: '网页未确认发送结果，请检查直播间；助手不会重试', uncertain: true }), 6_000);
           break;
         }
-        if (Date.now() >= readyBy) complete({ ok: false, error: '网页尚未显示可用的发送按钮，已取消发送' });
       }
       return await result;
     } catch {

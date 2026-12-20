@@ -68,7 +68,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       case 'resume':if(captureFailed)return {ok:false,error:'音频连接已结束，请先停止，再重新开始监听'};clearAudio();voiceReady=false;audioErrors=0;engine.resume();break;
       case 'cancel':engine.cancel();break;
       case 'singing':clearAudio();voiceReady=false;engine.setSinging(message.value);break;
-      case 'send-now':return engine.sendNow();
+      case 'send-now':return engine.sendNow(message.candidateId);
       case 'snapshot':return {ok:true,state:engine.state};
       default:return {ok:false,error:'未知操作'};
     }
