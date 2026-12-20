@@ -61,9 +61,16 @@ try{
   await page.locator('#chat-base-url').fill(`${base}/changed/v1`);assert.equal(await page.locator('#chat-api-key').inputValue(),'');
   await page.locator('#chat-api-key').fill('test-key-for-second-endpoint');
   await page.locator('#chat-base-url').fill(`${base}/chat/v1`);assert.equal(await page.locator('#chat-api-key').inputValue(),'','returning to the old URL must also clear the other endpoint key');
+  const second=await context.newPage();
+  await second.goto(page.url());
+  await second.waitForFunction(()=>document.body.dataset.ready==='true');
+  assert.equal(await second.locator('#chat-api-key').inputValue(),'test-chat-not-a-secret');
   page.once('dialog',dialog=>dialog.accept());
   await page.locator('#clear-data').click();
   await page.waitForFunction(async()=>{const l=await chrome.storage.local.get(null),s=await chrome.storage.session.get(null);return !l.settings&&!l.savedSecrets&&!s.secrets;});
+  for(const panel of [page,second])await panel.waitForFunction(()=>
+    !document.querySelector('#chat-api-key').value&&!document.querySelector('#transcription-api-key').value&&
+    document.querySelector('#chat-base-url').value==='https://api.openai.com/v1');
   assert.equal(await page.locator('#chat-api-key').inputValue(),'');
   assert.equal(await page.locator('#chat-base-url').inputValue(),'https://api.openai.com/v1');
   console.log('PASS: editable independent providers, actual local HTTP requests, session key storage, opt-in persistence/removal, reload, endpoint A/B/A isolation, clear-data reset.');

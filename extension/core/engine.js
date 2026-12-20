@@ -12,16 +12,34 @@ export class CompanionEngine {
   }
   publish(){this.emit({...this.state,events:[...this.state.events],logs:[...this.state.logs]});}
   log(text,level='info'){this.state.logs=[...this.state.logs,{id:crypto.randomUUID(),at:this.now(),text,level}].slice(-40);this.publish();}
-  start({sessionId,room,mode}) {this.sessionId=sessionId;Object.assign(this.state,{status:'listening',room,mode,error:'',activity:'听主播说话中'});this.publish();}
+  start({sessionId,room,mode,budget}) {
+    this.sessionId=sessionId;
+    if(budget){
+      this.state.sendAttempts=budget.sendAttempts;
+      this.state.sentCount=budget.sentCount;
+      // Even a lost acknowledgement may have resulted in a public message.
+      if(budget.sendAttempts)this.policy.lastSentAt=this.now();
+    }
+    Object.assign(this.state,{status:'listening',room,mode:budget?'review':mode,recoveryId:null,error:'',
+      activity:budget?'已重新连接，等待新话题，发送前由你确认':'听主播说话中'});
+    this.publish();
+  }
+  captureLost(message){
+    this.state.recoveryId=crypto.randomUUID();
+    this.state.error=message||'直播声音已断开';
+    this.state.level=0;
+    this.state.singing=false;
+    this.pause(this.limitReached?LIMIT_REACHED:'声音已断开，重连后需逐句确认发送');
+  }
   invalidate(throughSequence,cooldownMs){this.epoch++;this.controller?.abort();this.controller=null;this.topic=null;this.state.pending=null;this.policy.cancelPending(this.now(),throughSequence,cooldownMs);}
-  pause(reason='已暂停接话'){this.invalidate();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
+  pause(reason='已暂停接话'){this.invalidate();this.policy.resetContext();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
   get limitReached(){return this.state.sendLimit>0 && this.state.sendAttempts>=this.state.sendLimit;}
   resume(){
     if(this.limitReached)throw new Error(LIMIT_REACHED);
     this.invalidate();this.state.pausedReason='';this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
   stop(){this.invalidate();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
   cancel(reason='已取消本条回复'){this.invalidate();this.log(reason);}
-  setSinging(value){this.invalidate();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
+  setSinging(value){this.invalidate();this.policy.resetContext();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
   setActivity(value){
     const speaking=Boolean(value.speaking);
     if(speaking&&!this.speaking)this.activityAt=this.now();

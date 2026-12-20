@@ -213,7 +213,10 @@ async function boot(){
     }
     if(type==='level')controller.onLevel(Number(payload.level)||0,payload.sessionId);
     if(type==='activity')controller.onActivity({speaking:Boolean(payload.speaking),at:Date.now()},payload.sessionId);
-    if(type==='ended'||type==='error')controller.onCaptureEnded(new Error(String(payload.error||'直播声音已断开，请结束后重新开始').slice(0,300)),payload.sessionId);
+    if(type==='ended'||type==='error'){
+      captureSession=null;
+      controller.onCaptureEnded(new Error(String(payload.error||'直播声音已断开').slice(0,300)),payload.sessionId);
+    }
   });
   win.webContents.on('will-navigate',event=>event.preventDefault());
   win.webContents.setWindowOpenHandler(({url})=>{try{const target=new URL(url);if(target.protocol==='https:'&&PUBLIC_LINKS.has(target.hostname))void shell.openExternal(url);}catch{}return {action:'deny'};});

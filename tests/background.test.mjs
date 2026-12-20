@@ -40,7 +40,7 @@ test('stop notifies the page before waiting for storage or audio shutdown',async
 test('a panel state query during capture startup cannot erase the new session',async()=>{
   let handler,releaseContexts;let exists=false,contextCalls=0;
   const room={tabId:7,roomId:'123',title:'test'};
-  const stored={room,state:{status:'idle',room},secrets:{chatApiKey:'test-key',transcriptionApiKey:'test-key'}};
+  const stored={room,state:{status:'idle',room},settings:{},secrets:{chatApiKey:'test-key',transcriptionApiKey:'test-key'}};
   const event={addListener(){}};
   const area={setAccessLevel:async()=>{},get:async()=>({...stored}),set:async value=>Object.assign(stored,value),remove:async key=>{delete stored[key];}};
   globalThis.chrome={
@@ -98,4 +98,73 @@ test('worker keeps review IDs, expiry and self messages intact across extension 
   await invoke({type:'room-events',sessionId:'session',events:[{text:'上一句',kind:'self'},{text:'下一句',kind:'speech'}]},
     {tab:{id:7},url:'https://live.bilibili.com/123'});
   assert.deepEqual(offscreen.at(-1).events.map(e=>e.kind),['self','chat']);
+});
+
+async function extensionFixture(t){
+  let handler,exists=true;
+  const room={tabId:7,roomId:'123',title:'local'};
+  const local={settings:{sendLimit:3}};
+  const session={activeSession:{id:'session',...room},room,state:{status:'listening',mode:'auto',room},
+    secrets:{chatApiKey:'mock-chat',transcriptionApiKey:'mock-audio'}};
+  const requests=[],event={addListener(){}};
+  const area=source=>({setAccessLevel:async()=>{},get:async()=>structuredClone(source),
+    set:async values=>Object.assign(source,structuredClone(values)),remove:async key=>{delete source[key];}});
+  globalThis.chrome={
+    runtime:{id:'unit',getURL:path=>'chrome-extension://unit/'+path,onMessage:{addListener:fn=>{handler=fn;}},
+      getContexts:async()=>exists?[{}]:[],sendMessage:async message=>{requests.push(message);return {ok:true};}},
+    storage:{local:area(local),session:area(session)},action:{onClicked:event},
+    tabs:{onRemoved:event,onUpdated:event,get:async()=>({id:7,url:'https://live.bilibili.com/123'}),
+      sendMessage:async(_tab,message)=>{requests.push(message);return {ok:true};}},
+    offscreen:{createDocument:async()=>{exists=true;},closeDocument:async()=>{exists=false;}},
+    tabCapture:{getMediaStreamId:async()=>'mock-tab'},scripting:{executeScript:async()=>{}},permissions:{contains:async()=>true}
+  };
+  await import('../extension/background.js?case='+crypto.randomUUID());
+  t.after(()=>{delete globalThis.chrome;});
+  const invoke=(type,extra={},from='sidepanel.html')=>new Promise(resolve=>handler({target:'background',type,...extra},
+    {id:'unit',url:'chrome-extension://unit/'+from},resolve));
+  const loss=sendAttempts=>invoke('state',{sessionId:'session',state:{status:'paused',recoveryId:'lost',
+      room,mode:'auto',sendAttempts,sentCount:1,sendLimit:3}},'offscreen.html');
+  return {invoke,loss,session,requests,crash:()=>{exists=false;}};
+}
+
+test('extension disarms page immediately and exchanges a single disconnect for a new review stream',async t=>{
+  const h=await extensionFixture(t);
+  await h.loss(2);
+  assert.equal(h.requests[0].type,'cancel-send');
+  assert.equal((await h.invoke('reconnect',{recoveryId:'old'})).ok,false);
+  const results=await Promise.all([1,2].map(()=>h.invoke('reconnect',{recoveryId:'lost'})));
+  assert.equal(results.filter(r=>r.ok).length,1);
+  const starts=h.requests.filter(m=>m.type==='start');
+  assert.equal(starts.length,1);
+  assert.equal(starts[0].mode,'review');assert.notEqual(starts[0].sessionId,'session');
+  assert.deepEqual(starts[0].budget,{sendAttempts:2,sentCount:1});
+  assert.equal((await h.loss(2)).ok,false);
+});
+
+test('a missing offscreen page cannot leave a live badge, stale candidate or active page hook',async t=>{
+  const h=await extensionFixture(t);
+  await h.loss(3);
+  assert.equal((await h.invoke('reconnect',{recoveryId:'lost'})).ok,false);
+  h.crash();
+  const result=await h.invoke('check-session');
+  assert.equal(result.state.status,'idle');
+  assert.equal(result.state.recoveryId,null);
+  assert.equal(result.state.pending,null);
+  assert.equal(h.session.activeSession,undefined);
+  assert.equal(result.settings,undefined);
+  assert.ok(h.requests.some(m=>m.type==='detach'));
+  assert.ok(!h.requests.some(m=>m.type==='start'));
+});
+
+test('interrupted extension save cannot reuse the previous provider keys with a new address',async t=>{
+  const h=await extensionFixture(t);h.crash();
+  assert.equal((await h.invoke('get-state')).settings.chat.apiKey,'mock-chat');
+  const write=chrome.storage.session.set;
+  chrome.storage.session.set=async value=>{if(value.secrets)throw new Error('simulated interruption');return write(value);};
+  const settings={chat:{baseUrl:'https://chat-new.test/v1',apiKey:'mock-2'},transcription:{baseUrl:'https://audio-new.test/v1',apiKey:'mock-3'}};
+  assert.equal((await h.invoke('save-settings',{settings})).ok,false);
+  const result=await h.invoke('get-state');
+  assert.equal(result.settings.chat.baseUrl,settings.chat.baseUrl);
+  assert.equal(result.settings.chat.apiKey,'');
+  assert.equal(result.settings.transcription.apiKey,'');
 });

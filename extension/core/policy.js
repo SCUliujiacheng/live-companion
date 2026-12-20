@@ -55,8 +55,17 @@ export class ConversationPolicy {
 
   get sequence() { return this._sequence; }
 
+  // Preserve local repetition/rate limits across a break, but do not put
+  // earlier speech, chat or suggested replies back into a provider request.
+  resetContext() {
+    this.events = [];
+    this._ids.clear();
+    this._consumedSequence = this._sequence;
+    for (const reply of this.replies) reply.localOnly = true;
+  }
+
   recentReplies(now = Date.now()) {
-    return this.replies.filter(reply => now - reply.at <= DUPLICATE_MS)
+    return this.replies.filter(reply => !reply.localOnly && now - reply.at <= DUPLICATE_MS)
       .slice(-12).map(({ text, point, status }) => ({ text, point, status }));
   }
 

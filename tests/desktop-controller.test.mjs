@@ -155,6 +155,46 @@ test('desktop capture loss requires a new start instead of pretending resume suc
   assert.equal(h.controller.state.status,'paused');assert.equal((await h.controller.command('resume')).ok,false);
 });
 
+test('explicit reconnect rotates the session and preserves attempts in review mode',async t=>{
+  const h=await started(t,{},'auto');
+  const c=h.controller, old=c.sessionId;
+  await voice(h);
+  const previous=c.state.pending.id;
+  assert.equal((await c.command('send-now',{candidateId:previous})).ok,true);
+  c.onCaptureEnded(new Error('音轨断开'),old);
+  assert.ok(c.state.recoveryId);
+  assert.equal((await c.command('reconnect',{recoveryId:'stale'})).ok,false);
+  const payload={recoveryId:c.state.recoveryId};
+  const results=await Promise.all([c.command('reconnect',payload),c.command('reconnect',payload)]);
+  assert.equal(results.filter(result=>result.ok).length,1);
+  assert.notEqual(c.sessionId,old);
+  assert.equal(c.state.mode,'review');
+  assert.equal(c.state.sendAttempts,1);assert.equal(c.state.sentCount,1);
+  assert.equal(c.state.pending,null);assert.deepEqual(c.state.events,[]);
+  c.onCaptureEnded(new Error('迟到的错误'),old);
+  assert.equal(c.state.status,'listening');
+  assert.equal(await c.onSegment(new Blob(['wav']),{sessionId:old,at:h.time()}),false);
+  assert.equal((await c.command('send-now',{candidateId:previous})).ok,false);
+  assert.equal(h.calls.filter(call=>call.type==='capture-start').length,2);
+  assert.equal(h.calls.filter(call=>call.type==='send').length,1);
+});
+
+test('stop or room change while closing the failed capture cancels a reconnect',async t=>{
+  for(const action of ['stop','change-room']){
+    const closing=deferred();
+    const h=await started(t,{captureStop:()=>closing.promise});
+    const c=h.controller;
+    c.onCaptureEnded(new Error('断开'),c.sessionId);
+    const reconnect=c.command('reconnect',{recoveryId:c.state.recoveryId});
+    const cancel=action==='stop'?c.command('stop'):c.setRoom({roomId:'789'});
+    closing.resolve();
+    assert.equal((await reconnect).ok,false);
+    await cancel;
+    assert.equal(c.sessionId,null);
+    assert.equal(h.calls.filter(call=>call.type==='capture-start').length,1);
+  }
+});
+
 test('desktop ignores events from an old session and a room change stops capture',async t=>{
   const h=await started(t);const old=h.controller.sessionId;
   await h.controller.setRoom({roomId:'456',title:'另一个房间'});

@@ -63,6 +63,12 @@ try{
   await ui.evaluate(()=>{
     window.__smokeStates=[];
     window.__standardRooms=[];
+    const getUserMedia=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia=async options=>{
+      const capture=await getUserMedia(options);
+      window.__smokeTrack=capture.getAudioTracks()[0];
+      return capture;
+    };
     window.desktopAPI.onRoomStatus(status=>{
       if(status.standardRoomId)window.__standardRooms.push(String(status.standardRoomId));
     });
@@ -126,6 +132,21 @@ try{
   await ui.waitForFunction(()=>document.querySelector('#sent-count').textContent.includes('1 条'),undefined,{timeout:12000});
   assert.equal(await roomEval('sent.length'),2,'automatic countdown posted exactly one additional message');
   await ui.locator('#stop-button').click();await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  stage='disconnect-and-reconnect';
+  await ui.locator('#start-button').click();
+  await waitForPendingCandidate(ui,{mode:'auto'});
+  await ui.evaluate(()=>window.__smokeTrack.dispatchEvent(new Event('ended')));
+  await ui.waitForFunction(()=>document.querySelector('#pause-button').textContent==='重新连接');
+  assert.equal(await ui.evaluate(()=>window.__smokeTrack.readyState),'ended');
+  assert.equal(await ui.locator('#candidate-text').textContent(),'');
+  await ui.locator('#pause-button').click();
+  await waitForPendingCandidate(ui,{mode:'review'});
+  assert.equal(await ui.evaluate(()=>window.__smokeTrack.readyState),'live');
+  await new Promise(resolve=>setTimeout(resolve,6500));
+  assert.equal(await roomEval('sent.length'),2,'neither the old candidate nor the new review candidate can auto-send');
+  await ui.locator('#stop-button').click();
+  await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  await ui.locator('input[name="mode"][value="auto"]').check();
   stage='pause-pending-automatic';
   await ui.locator('#start-button').click();
   await waitForPendingCandidate(ui,{mode:'auto'});
@@ -150,6 +171,7 @@ try{
   assert.deepEqual(errors,[]);
   await captureScreenshot('desktop-integration.png');
   const results={ok:true,checks:['desktop bootstrap','event iframe discovery and standard room navigation','remote isolation','API settings and provider switching','local chat and transcription tests','real tab audio to WAV to HTTP','one model request with streamer speech and new viewer danmaku','model candidate','manual send and echo','automatic countdown and single send','pause pending reply without late post','room change cancels pending reply in both rooms','stop'],requests};
+  results.checks.push('audio loss cancels the old candidate and reconnects only on request in review mode');
   await writeFile(join(root,'output/playwright/desktop-integration.json'),JSON.stringify(results,null,2));
   console.log(JSON.stringify(results,null,2));
 }catch(error){

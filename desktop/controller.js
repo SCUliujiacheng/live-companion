@@ -60,7 +60,7 @@ export class DesktopController {
   }
   validSession(id){return !!this.session&&(!id||id===this.session.id);}
   clearAudio(){
-    this.audioEpoch++;this.audioAfter=this.now();this.audioRequest?.controller.abort();this.queued=null;
+    this.audioEpoch++;this.audioAfter=this.now();this.audioRequest?.controller.abort();this.audioRequest=null;this.queued=null;
   }
   cancelPage(){
     this.sendEpoch++;
@@ -75,7 +75,20 @@ export class DesktopController {
     this.room=normalized;this.publish(initialState(normalized));return {ok:true,state:this.state};
   }
 
-  async start(payload={}){
+  async reconnect(recoveryId){
+    const engine=this.engine, roomVersion=this.roomVersion;
+    if(this.starting||this.stopping||!this.captureFailed||!engine||!recoveryId||engine.state.recoveryId!==recoveryId)
+      throw new Error('断线状态已改变，请重新核对直播间');
+    if(engine.limitReached)throw new Error('已达本次发送上限，请结束陪聊');
+    const {sentCount,sendAttempts}=engine.state;
+    const closing=this.stop(),version=this.lifecycle;
+    const result=await closing;
+    if(!result.ok)return result;
+    if(this.lifecycle!==version||this.roomVersion!==roomVersion)throw new Error('重连已取消');
+    return this.start({mode:'review'},{sentCount,sendAttempts});
+  }
+
+  async start(payload={},budget){
     if(this.starting||this.stopping||this.session||this.settingsBusy)throw new Error('请等待当前操作结束，或先停止监听');
     if(payload.room){this.room=normalizeRoom(payload.room);this.roomVersion++;this.publish(initialState(this.room));}
     if(!this.room)throw new Error('请先选择 B站直播间');
@@ -105,7 +118,7 @@ export class DesktopController {
       ensureCurrent();
       if(this.captureFailed)throw new Error('直播声音已断开，请重新开始');
       if(!captureResult?.ok)throw new Error(this.safeError(captureResult?.error,'无法开始声音捕获'));
-      engine.start({sessionId:session.id,room,mode:payload.mode==='auto'?'auto':'review'});
+      engine.start({sessionId:session.id,room,mode:payload.mode==='auto'?'auto':'review',budget});
       this.timer=setInterval(()=>{void this.tick();},1000);this.timer.unref?.();
       return {ok:true};
     }catch(error){
@@ -117,8 +130,9 @@ export class DesktopController {
   }
 
   stop(){
+    this.lifecycle++;
     if(this.stopping)return this.stopping;
-    this.lifecycle++;this.sendEpoch++;
+    this.sendEpoch++;
     const session=this.session,engine=this.engine,pendingCapture=this.captureStarting;
     // Dispatch page cancellation before the first await. It cancels the page's
     // pre-click wait even if audio shutdown or an earlier start is still pending.
@@ -126,7 +140,7 @@ export class DesktopController {
     const detach=session?call(this.roomCommand,'detach',{sessionId:session.id}):Promise.resolve();
     this.session=null;this.engine=null;clearInterval(this.timer);this.timer=null;
     this.clearAudio();this.voiceReady=false;engine?.stop();
-    this.publish({...this.state,status:'idle',singing:false,pending:null,level:0,activity:'已停止监听'});
+    this.publish({...this.state,status:'idle',singing:false,pending:null,level:0,recoveryId:null,error:'',pausedReason:'',activity:'已停止监听'});
     const firstCaptureStop=call(this.captureStop);
     const operation=(async()=>{
       const results=await Promise.allSettled([cancel,detach,firstCaptureStop]);
@@ -205,7 +219,7 @@ export class DesktopController {
   onCaptureEnded(error,sessionId){
     if(!this.validSession(sessionId))return;
     this.captureFailed=true;this.clearAudio();void this.cancelPage();
-    if(this.engine){this.engine.state.error=this.safeError(error,'直播声音已断开，请结束后重新开始');this.engine.pause('音频连接已结束，请结束后重新开始');}
+    this.engine?.captureLost(this.safeError(error,'直播声音已断开'));
   }
 
   async command(type,payload={}){
@@ -220,6 +234,7 @@ export class DesktopController {
           return {ok:true,state:structuredClone(this.state),settings:structuredClone(this.settings)};
         }
         case 'start':return await this.start(payload);
+        case 'reconnect':return await this.reconnect(payload.recoveryId);
         case 'stop':return await this.stop();
         case 'save-settings':{
           if(this.session||this.starting||this.stopping||this.settingsBusy)throw new Error('请先停止监听，再修改 API 设置');

@@ -12,6 +12,26 @@ function harness(generate) {
   return {engine,sent,advance:n=>{time+=n;}};
 }
 const reply = {action:'reply',text:'家务也开始批量处理啦',reason:'接当前话题',scene:'chat',confidence:0.9,respondsToSelf:false};
+test('a fresh topic after pause or music excludes earlier speech, chat and candidates from model input',async()=>{
+  for(const reason of ['pause','music']){
+    const payloads=[];
+    const h=harness(async(_settings,context,options)=>{
+      payloads.push({context,recentReplies:options.recentReplies});
+      return reply;
+    });
+    h.engine.addEvents([{id:'1',kind:'speech',text:'暂停前的内容',at:100000}]);
+    await h.engine.tick();
+    if(reason==='pause')h.engine.pause();else h.engine.setSinging(true);
+    h.engine.addEvents([{id:'2',kind:'chat',text:'暂停期间的内容',at:101000}]);
+    if(reason==='pause')h.engine.resume();else h.engine.setSinging(false);
+    h.advance(5000);
+    h.engine.addEvents([{id:'3',kind:'speech',text:'现在的话题',at:105000}]);
+    await h.engine.tick();
+    assert.deepEqual(payloads[1].context.map(e=>e.text),['现在的话题']);
+    assert.deepEqual(payloads[1].recentReplies,[]);
+    assert.equal(h.engine.state.pending,null,'local duplicate protection should still work');
+  }
+});
 test('pause invalidates a reply whose model request finishes late',async()=>{
   let resolve; const h=harness(()=>new Promise(r=>{resolve=r;}));
   h.engine.addEvents([{id:'1',kind:'speech',text:'攒两顿碗一起洗',at:100000}]);

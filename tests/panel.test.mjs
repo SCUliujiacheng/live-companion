@@ -128,7 +128,8 @@ test('native smoke readiness rejects a previous session’s hidden candidate and
     await page.locator('#close-settings').click();
     await waitForPendingCandidate(page,{mode:'review',timeout:1000});
     await page.evaluate(() => window.__panelTest.emitState({status:'idle',pending:null}));
-    assert.equal(await page.locator('#candidate-text').textContent(),'上一场的回复','reproduce retained hidden text');
+    assert.equal(await page.locator('#candidate-text').textContent(),'','discard a previous session’s hidden text');
+    await page.locator('#candidate-text').evaluate(element=>{element.textContent='上一场的回复';});
     await assert.rejects(waitForPendingCandidate(page,{mode:'auto',timeout:150}),/Timeout/);
     await page.evaluate(() => window.__panelTest.emitState({status:'listening',mode:'review',pending:{text:'新的回复',dueAt:Date.now()+5000}}));
     await assert.rejects(waitForPendingCandidate(page,{mode:'auto',timeout:150}),/Timeout/);

@@ -159,3 +159,43 @@ test('desktop capture can avoid a second audible playback connection', async t =
   assert.equal(state.connections.length, 1);
   capture.stop();
 });
+
+async function offscreenHarness(t) {
+  let listener;
+  const states=[];
+  const url=path=>'chrome-extension://unit/'+path;
+  globalThis.chrome={runtime:{id:'unit',getURL:url,onMessage:{addListener:fn=>{listener=fn;}},
+    sendMessage:async message=>{states.push(structuredClone(message));return {ok:true};}}};
+  await import('../extension/offscreen.js?test='+crypto.randomUUID());
+  const invoke=(type,options={})=>new Promise(resolve=>listener({target:'offscreen',type,...options},
+    {id:'unit',url:url('background.js')},resolve));
+  t.after(async()=>{await invoke('stop');delete globalThis.chrome;});
+  const start=()=>invoke('start',{sessionId:'a',settings:{sendLimit:5},mode:'auto',streamId:'mock-tab',room:{roomId:'22'}});
+  return {invoke,start,states};
+}
+
+test('offscreen signals loss of the actual audio track and rejects ordinary resume',async t=>{
+  const audio=fakeAudio(t);
+  const {invoke,start,states}=await offscreenHarness(t);
+  assert.equal((await start()).ok,true);
+  audio.track.dispatchEvent(new Event('ended'));
+  const lost=states.at(-1).state;
+  assert.equal(lost.status,'paused');assert.ok(lost.recoveryId);
+  assert.equal((await invoke('resume',{sessionId:'a'})).ok,false);
+  assert.equal((await invoke('pause',{sessionId:'old'})).ok,false);
+  assert.equal(audio.stoppedTracks,1);
+});
+
+test('offscreen closes a late stream grant after stop without reviving the session',async t=>{
+  const audio=fakeAudio(t);
+  const {invoke,start,states}=await offscreenHarness(t);
+  const original=navigator.mediaDevices.getUserMedia;
+  let release;
+  navigator.mediaDevices.getUserMedia=()=>new Promise(resolve=>{release=()=>resolve(original());});
+  const opening=start();await new Promise(resolve=>setImmediate(resolve));
+  await invoke('stop');
+  release();
+  assert.equal((await opening).ok,false);
+  assert.equal(audio.stoppedTracks,1);
+  assert.equal(states.some(message=>message.state?.status==='listening'),false);
+});

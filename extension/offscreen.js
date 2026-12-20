@@ -3,18 +3,23 @@ import {generateReply,transcribeAudio} from './core/provider.js';
 import {CompanionEngine} from './core/engine.js';
 import {startCapture} from './audio/capture.js';
 
-let engine=null,capture=null,sessionId=null,timer=null,settings=null,audioAbort=null,audioBusy=false,queued=null,audioEpoch=0,audioErrors=0,captureFailed=false;
+let engine=null,capture=null,sessionId=null,timer=null,settings=null,audioAbort=null,queued=null,audioEpoch=0,audioErrors=0,captureFailed=false;
 let audioAfter=0,voiceReady=false;
 const backgroundUrl=chrome.runtime.getURL('background.js');
 function dispatch(message){return chrome.runtime.sendMessage({target:'background',...message});}
 function clearAudio(){audioEpoch++;audioAfter=Date.now();audioAbort?.abort();audioAbort=null;queued=null;}
-async function stop(){clearAudio();clearInterval(timer);timer=null;engine?.stop();await capture?.stop();capture=null;engine=null;sessionId=null;settings=null;}
+function stop(){
+  clearAudio();clearInterval(timer);timer=null;
+  const previous=capture;
+  engine?.stop();capture=null;engine=null;sessionId=null;settings=null;
+  previous?.stop();
+}
 async function segment(blob,metadata={}){
   if(!engine||engine.state.status!=='listening'||engine.state.singing)return;
-  if(metadata.at&&metadata.at<audioAfter)return;
+  if(!Number.isFinite(metadata.at)||metadata.at<audioAfter||Date.now()-metadata.at>=20_000||metadata.at>Date.now()+1000)return;
   // Retain at most the newest segment while a request is in flight.
-  if(audioBusy){queued={blob,metadata};return;}
-  audioBusy=true;const epoch=audioEpoch;const currentEngine=engine;const controller=new AbortController();audioAbort=controller;
+  if(audioAbort){queued={blob,metadata};return;}
+  const epoch=audioEpoch;const currentEngine=engine;const controller=new AbortController();audioAbort=controller;
   const capturedAt=metadata.at||Date.now();
   try{
     const result=await transcribeAudio(settings,blob,{signal:controller.signal});
@@ -31,35 +36,45 @@ async function segment(blob,metadata={}){
       if(audioErrors>=3){engine.state.error=error.message;engine.pause('连续转写失败，已暂停接话');clearAudio();}
     }
   }finally{
-    audioBusy=false;if(audioAbort===controller)audioAbort=null;
-    const next=queued;queued=null;
-    if(next&&epoch===audioEpoch)void segment(next.blob,next.metadata);
+    if(audioAbort===controller){
+      audioAbort=null;
+      const next=queued;queued=null;
+      if(next&&epoch===audioEpoch)void segment(next.blob,next.metadata);
+    }
   }
 }
 async function start(message){
-  await stop();sessionId=message.sessionId;settings=message.settings;captureFailed=false;audioErrors=0;voiceReady=false;
+  stop();sessionId=message.sessionId;settings=message.settings;captureFailed=false;audioErrors=0;voiceReady=false;
   const id=sessionId;
   engine=new CompanionEngine({settings,policy:new ConversationPolicy(settings),generate:generateReply,
     send:(text,meta)=>dispatch({type:'send',text,...meta}),
     onLimit:()=>{if(id===sessionId)clearAudio();},
     emit:state=>dispatch({type:'state',sessionId:id,state}).catch(()=>{})});
+  const current=()=>sessionId===id&&!captureFailed;
+  const disconnected=()=>{
+    if(!current())return;
+    captureFailed=true;clearAudio();voiceReady=false;
+    engine.captureLost();
+  };
   try{
-    capture=await startCapture(message.streamId,{
-      onSegment:(blob,meta)=>void segment(blob,meta),
-      onLevel:level=>{if(engine){engine.state.level=level;}},
-      onActivity:value=>engine?.setActivity(value),
-      onEnded:()=>{captureFailed=true;if(engine){engine.state.error='直播声音已断开，请停止后重新开始';engine.pause(engine.state.error);clearAudio();}},
-      onError:error=>{captureFailed=true;if(engine){engine.state.error=error.message||String(error);engine.pause('音频处理失败，请停止后重新开始');clearAudio();}}
+    const opened=await startCapture(message.streamId,{
+      onSegment:(blob,meta)=>{if(current())void segment(blob,meta);},
+      onLevel:level=>{if(current())engine.state.level=level;},
+      onActivity:value=>{if(current())engine.setActivity(value);},
+      onEnded:disconnected,onError:disconnected
     });
-    engine.start({sessionId,room:message.room,mode:message.mode});
+    if(!current()){opened.stop();throw new Error('声音连接已取消');}
+    capture=opened;
+    engine.start({sessionId,room:message.room,mode:message.mode,budget:message.budget});
     timer=setInterval(()=>{if(engine){if(voiceReady)void engine.tick();engine.publish();}},1000);
     return {ok:true};
-  }catch(error){await stop();throw error;}
+  }catch(error){if(sessionId===id)stop();throw error;}
 }
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(message?.target!=='offscreen'||sender.id!==chrome.runtime.id||sender.url!==backgroundUrl)return;
   (async()=>{
     if(message.type==='start')return start(message);
+    if(message.sessionId&&message.sessionId!==sessionId)return {ok:false,error:'监听会话已改变'};
     if(message.type==='stop'){await stop();return {ok:true};}
     if(!engine)return {ok:false,error:'尚未开始监听'};
     switch(message.type){
@@ -69,7 +84,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       case 'cancel':engine.cancel();break;
       case 'singing':clearAudio();voiceReady=false;engine.setSinging(message.value);break;
       case 'send-now':return engine.sendNow(message.candidateId);
-      case 'snapshot':return {ok:true,state:engine.state};
+      case 'snapshot':return {ok:true,state:engine.state,sessionId};
       default:return {ok:false,error:'未知操作'};
     }
     return {ok:true};

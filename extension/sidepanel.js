@@ -14,6 +14,9 @@ let desktopControlsChanged;
 let preferredDesktopMode = 'review';
 let eventSignature = '';
 let logSignature = '';
+let lastUpdate = Date.now();
+let checkingSession = false;
+let resetVersion = 0;
 let lastStateError = '';
 const formBaseUrls = {};
 const usesAccountAI = () => isDesktop && document.body.dataset.aiMode === 'chatgpt-local';
@@ -220,10 +223,10 @@ function renderControls() {
   $('start-button').disabled = disabled || settingsBusy || (isDesktop && document.body.dataset.aiReady !== 'true');
   const capped = state.status === 'paused' && state.sendLimit > 0 && state.sendAttempts >= state.sendLimit;
   $('pause-button').disabled = cannotInterrupt || state.status === 'starting' || capped;
-  $('stop-button').disabled = cannotInterrupt;
-  $('pause-button').textContent = state.status === 'starting' ? '正在连接…' : capped ? '已达上限' : state.status === 'paused' ? '继续陪聊' : '暂停陪聊';
+  $('stop-button').disabled = cannotInterrupt && !['start','reconnect'].includes(actionBusy);
+  $('pause-button').textContent = state.status === 'starting' ? '正在连接…' : capped ? '已达上限' : state.status === 'paused' ? (state.recoveryId ? '重新连接' : '继续陪聊') : '暂停陪聊';
   $('mode-picker').disabled = active || !settingsLoaded;
-  $('singing-toggle').disabled = disabled || !active || state.status === 'starting' || capped;
+  $('singing-toggle').disabled = disabled || state.status !== 'listening';
   $('cancel-button').disabled = disabled || !state.pending;
   $('send-now-button').disabled = disabled || !state.pending || state.status !== 'listening' || state.singing;
   $('save-settings').disabled = !hasRuntime || !settingsLoaded || settingsBusy;
@@ -234,6 +237,7 @@ function renderControls() {
   $('save-settings').textContent = !settingsLoaded ? '正在读取设置…' : settingsBusy ? '正在保存 / 检查…' : '保存设置';
   desktopControlsChanged?.({
     status: state.status, room: state.room, mode: state.mode, error: state.error || state.pausedReason,
+    reconnectable: state.status === 'paused' && Boolean(state.recoveryId) && !capped,
     singing: state.singing, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(cannotInterrupt || settingsBusy), action: actionBusy,
     hasChatKey: Boolean(savedSettings.chat.apiKey), hasSpeechKey: Boolean(savedSettings.transcription.apiKey),
   });
@@ -308,6 +312,8 @@ function renderPending() {
   $('candidate-empty').hidden = Boolean(pending);
   $('candidate-content').hidden = !pending;
   if (!pending) {
+    $('candidate-text').textContent = '';
+    $('candidate-reason').textContent = '';
     $('candidate-state').textContent = state.singing ? '专心听歌' : state.status === 'paused' ? '已暂停' : '等待话题';
     return;
   }
@@ -324,10 +330,11 @@ function renderPending() {
 
 function renderState(next) {
   if (!next || typeof next !== 'object') return;
+  lastUpdate = Date.now();
   state = { ...state, ...next };
   const names = { idle: '未开始', starting: '连接中', listening: '陪聊中', paused: '已暂停', error: '需要处理' };
   $('status-badge').dataset.status = state.status;
-  $('status-label').textContent = names[state.status] || '未开始';
+  $('status-label').textContent = state.status === 'paused' && state.recoveryId ? '声音已断开' : names[state.status] || '未开始';
   const roomTitle = state.room?.title;
   $('room-title').textContent = roomTitle || (state.room?.roomId ? `直播间 ${state.room.roomId}` : '准备好，陪主播聊会儿');
   $('room-detail').textContent = state.room?.roomId
@@ -361,10 +368,12 @@ function renderState(next) {
 }
 
 async function runAction(type, payload = {}) {
-  const interrupt = actionBusy === 'send-now' && ['pause', 'stop'].includes(type);
+  const interrupt = (actionBusy === 'send-now' && ['pause', 'stop'].includes(type)) ||
+    (type === 'stop' && ['start','reconnect'].includes(actionBusy));
   if ((actionBusy && !interrupt) || !settingsLoaded) return;
   const serial = ++actionSerial;
   actionBusy = type;
+  announce('');
   renderControls();
   try {
     const result = await command(type, payload);
@@ -411,7 +420,11 @@ export function connectDesktopControls(onChange) {
   };
 }
 if (isDesktop) window.addEventListener('desktop-ai-state', renderControls);
-$('pause-button').addEventListener('click', () => { void runAction(state.status === 'paused' ? 'resume' : 'pause'); });
+$('pause-button').addEventListener('click', () => {
+  if (state.status === 'paused' && state.recoveryId) {
+    void runAction('reconnect', { recoveryId: state.recoveryId });
+  } else void runAction(state.status === 'paused' ? 'resume' : 'pause');
+});
 $('stop-button').addEventListener('click', () => { void runAction('stop'); });
 $('cancel-button').addEventListener('click', () => { void runAction('cancel'); });
 // Approve exactly the sentence visible when the gesture began. A new
@@ -464,16 +477,45 @@ fillSettings(defaults);
 renderState(state);
 setInterval(() => { if (state.pending) renderPending(); }, 250);
 if (hasRuntime) {
+  // The offscreen capture normally publishes once per second. If it has
+  // vanished, reconcile the stale UI without retrieving keys or restarting it.
+  if (!isDesktop) setInterval(async () => {
+    if (!settingsLoaded || checkingSession || actionBusy || Date.now() - lastUpdate < 6000 ||
+        !['starting','listening','paused'].includes(state.status)) return;
+    checkingSession = true;
+    const version = lastUpdate;
+    try {
+      const snapshot = await command('check-session');
+      if (version === lastUpdate && !actionBusy) renderState(snapshot.state);
+    } catch (error) {
+      if (version === lastUpdate) announce(error.message, 'error');
+    } finally { checkingSession = false; }
+  }, 3000);
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (sender?.id !== chrome.runtime.id || sender.tab) return;
+    if (message?.target === 'panel' && message.type === 'reset') {
+      resetVersion++;
+      fillSettings(defaults);
+      for (const kind of ['chat', 'transcription']) {
+        $(`${kind}-api-key`).type = 'password';
+        $(`${kind}-test-result`).textContent = '';
+        $(`${kind}-test-result`).hidden = true;
+      }
+      for (const button of document.querySelectorAll('.reveal-key')) button.textContent = '显示';
+      renderState(message.state);
+      announce('本机设置已重置，请检查密钥和连接。');
+    }
     if (message?.target === 'panel' && message.type === 'state') renderState(message.state);
   });
   announce('正在读取已保存的设置…');
+  const initialVersion = resetVersion;
   command('get-state').then((result) => {
-    fillSettings(result.settings || defaults);
+    if (initialVersion === resetVersion) {
+      fillSettings(result.settings || defaults);
+      announce('');
+      renderState(result.state);
+    }
     settingsLoaded = true;
-    announce('');
-    renderState(result.state);
     renderControls();
     document.body.dataset.ready = 'true';
   }).catch((error) => announce(error.message, 'error'));
