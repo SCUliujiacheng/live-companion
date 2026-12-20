@@ -4,7 +4,7 @@ import {CompanionEngine} from './core/engine.js';
 import {startCapture} from './audio/capture.js';
 
 let engine=null,capture=null,sessionId=null,timer=null,settings=null,audioAbort=null,queued=null,audioEpoch=0,audioErrors=0,captureFailed=false;
-let audioAfter=0,voiceReady=false;
+let audioAfter=0;
 const backgroundUrl=chrome.runtime.getURL('background.js');
 function dispatch(message){return chrome.runtime.sendMessage({target:'background',...message});}
 function clearAudio(){audioEpoch++;audioAfter=Date.now();audioAbort?.abort();audioAbort=null;queued=null;}
@@ -26,7 +26,6 @@ async function segment(blob,metadata={}){
     if(epoch!==audioEpoch||engine!==currentEngine||engine.state.status!=='listening')return;
     audioErrors=0;const text=typeof result==='string'?result:result?.text;
     if(text?.trim()&&Date.now()-capturedAt<20000){
-      voiceReady=true;
       engine.addEvents([{id:crypto.randomUUID(),kind:'speech',text:text.trim(),user:'主播',at:capturedAt}]);
       void engine.tick();
     }
@@ -44,17 +43,17 @@ async function segment(blob,metadata={}){
   }
 }
 async function start(message){
-  stop();sessionId=message.sessionId;settings=message.settings;captureFailed=false;audioErrors=0;voiceReady=false;
+  stop();sessionId=message.sessionId;settings=message.settings;captureFailed=false;audioErrors=0;
   const id=sessionId;
   engine=new CompanionEngine({settings,policy:new ConversationPolicy(settings),generate:generateReply,
     send:(text,meta)=>dispatch({type:'send',text,...meta}),
     onLimit:()=>{if(id===sessionId)clearAudio();},
     emit:state=>dispatch({type:'state',sessionId:id,state}).catch(()=>{})});
   const current=()=>sessionId===id&&!captureFailed;
-  const disconnected=()=>{
+  const disconnected=error=>{
     if(!current())return;
-    captureFailed=true;clearAudio();voiceReady=false;
-    engine.captureLost();
+    captureFailed=true;clearAudio();
+    engine.captureLost(error?.message);
   };
   try{
     const opened=await startCapture(message.streamId,{
@@ -66,7 +65,7 @@ async function start(message){
     if(!current()){opened.stop();throw new Error('声音连接已取消');}
     capture=opened;
     engine.start({sessionId,room:message.room,mode:message.mode,budget:message.budget});
-    timer=setInterval(()=>{if(engine){if(voiceReady)void engine.tick();engine.publish();}},1000);
+    timer=setInterval(()=>{if(engine){void engine.tick();engine.publish();}},1000);
     return {ok:true};
   }catch(error){if(sessionId===id)stop();throw error;}
 }
@@ -80,9 +79,9 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     switch(message.type){
       case 'events':if(message.sessionId===sessionId)engine.addEvents(message.events);break;
       case 'pause':clearAudio();engine.pause();break;
-      case 'resume':if(captureFailed)return {ok:false,error:'音频连接已结束，请先停止，再重新开始监听'};clearAudio();voiceReady=false;audioErrors=0;engine.resume();break;
+      case 'resume':if(captureFailed)return {ok:false,error:'音频连接已结束，请先停止，再重新开始监听'};clearAudio();audioErrors=0;engine.resume();break;
       case 'cancel':engine.cancel();break;
-      case 'singing':clearAudio();voiceReady=false;engine.setSinging(message.value);break;
+      case 'singing':clearAudio();engine.setSinging(message.value);break;
       case 'send-now':return engine.sendNow(message.candidateId);
       case 'snapshot':return {ok:true,state:engine.state,sessionId};
       default:return {ok:false,error:'未知操作'};

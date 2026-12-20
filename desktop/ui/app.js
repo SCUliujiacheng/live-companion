@@ -38,6 +38,7 @@ function basicStep() {
   if (panel.action === 'stop') return { label: '正在结束…', hint: '正在停止监听。' };
   if (['starting', 'listening', 'paused'].includes(panel.status)) {
     const review = panel.status !== 'starting' && panel.mode === 'review';
+    if (panel.waitingForVoice) return { title: '等待主播说话', hint: panel.waitingForVoice, label: '结束陪聊', action: 'stop', active: true };
     const title = panel.status === 'paused' ? '陪聊已暂停' : panel.status === 'starting' ? '正在连接直播间' : review ? '正在确认模式中陪聊' : '正在自动陪聊';
     const hint = panel.reconnectable ? '声音已断开。切换到专业模式可重新连接，恢复后逐句确认发送。'
       : panel.status === 'paused' ? panel.error || '结束后可以重新开始陪聊。'

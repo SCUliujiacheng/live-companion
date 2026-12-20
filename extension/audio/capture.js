@@ -1,5 +1,7 @@
 import { encodeWav, VoiceSegmenter } from './wav.js';
 
+const FRAME_TIMEOUT_MS = 15_000;
+
 export async function startCapture(streamId, callbacks = {}, options = { monitorPlayback: true }) {
   if (typeof streamId !== 'string' || !streamId) throw new Error('缺少直播标签页音频授权，请重新点击开始');
   let stream;
@@ -9,6 +11,8 @@ export async function startCapture(streamId, callbacks = {}, options = { monitor
   let segmenter;
   let stopped = false;
   let started = false;
+  let frameTimer;
+  let lastFrameAt;
   let speaking = false;
   let lastLevelAt = 0;
   let draining = false;
@@ -23,12 +27,14 @@ export async function startCapture(streamId, callbacks = {}, options = { monitor
   function stop() {
     if (stopped) return;
     stopped = true;
+    clearInterval(frameTimer);
     cancelStartup(new Error('标签页音频已停止'));
     queue.length = 0;
     queuedBytes = 0;
     segmenter?.reset();
     for (const [track, listener] of trackListeners) track.removeEventListener('ended', listener);
     if (worklet) {
+      worklet.onprocessorerror = null;
       worklet.port.onmessage = null;
       worklet.port.postMessage({ type: 'stop' });
       worklet.port.close();
@@ -36,7 +42,24 @@ export async function startCapture(streamId, callbacks = {}, options = { monitor
     }
     source?.disconnect();
     for (const track of stream?.getTracks() ?? []) track.stop();
-    if (context && context.state !== 'closed') void context.close().catch(() => {});
+    if (context) {
+      context.onstatechange = null;
+      if (context.state !== 'closed') void context.close().catch(() => {});
+    }
+  }
+
+  function lost() {
+    try { notify('onError', new Error('直播音频处理已中断，请检查播放并重新连接')); }
+    finally { stop(); }
+  }
+
+  // An AudioWorklet can die or stop delivering samples while its source
+  // MediaStreamTrack still says "live". Silence, in contrast, delivers zeros.
+  function checkFrames(now) {
+    if (stopped) return false;
+    if (now - lastFrameAt < FRAME_TIMEOUT_MS && now >= lastFrameAt - 1000) return true;
+    lost();
+    return false;
   }
 
   async function drain() {
@@ -80,22 +103,33 @@ export async function startCapture(streamId, callbacks = {}, options = { monitor
     if (options.monitorPlayback !== false) source.connect(context.destination);
     source.connect(worklet);
     worklet.connect(context.destination);
-    const clockOffset = Date.now() - context.currentTime * 1_000;
+    worklet.onprocessorerror = lost;
+    context.onstatechange = () => {
+      if (started && context.state !== 'running') lost();
+    };
     let previousChunkEnd = null;
     worklet.port.onmessage = ({ data }) => {
       if (stopped || data?.type !== 'pcm') return;
       worklet.port.postMessage({ type: 'ack' });
       if (!started || !(data.samples instanceof Float32Array)) return;
+      // After sleep this message may run before the overdue timer. Do not
+      // accept queued frames as proof that capture stayed healthy.
+      const now = Date.now();
+      if (!checkFrames(now)) return;
+      const interrupted = now - lastFrameAt > 1000;
+      lastFrameAt = now;
       try {
         // Discontinuities occur after suspended processing. Never glue old
         // speech to a later, unrelated conversation after a dropped backlog.
-        if (previousChunkEnd !== null && Math.abs(data.at - previousChunkEnd) > 0.1) {
+        if (interrupted || (previousChunkEnd !== null && Math.abs(data.at - previousChunkEnd) > 0.1)) {
           segmenter.reset();
           if (speaking) { speaking = false; notify('onActivity', { speaking: false, at: Date.now() }); }
         }
         previousChunkEnd = data.at + data.samples.length / context.sampleRate;
-        const result = segmenter.push(data.samples, clockOffset + data.at * 1_000);
-        const now = Date.now();
+        // Map from the current audio clock, which can pause independently
+        // of wall time. Preserve the age of frames delayed in the port.
+        const frameAt = now - Math.max(0, context.currentTime - data.at) * 1_000;
+        const result = segmenter.push(data.samples, frameAt);
         if (now - lastLevelAt >= 120) { lastLevelAt = now; notify('onLevel', Math.min(1, result.level * 5)); }
         if (result.speaking !== speaking) {
           speaking = result.speaking;
@@ -116,6 +150,8 @@ export async function startCapture(streamId, callbacks = {}, options = { monitor
     await Promise.race([context.resume(), startupCancelled]);
     if (stopped || stream.getAudioTracks().some(track => track.readyState === 'ended')) throw new Error('标签页音频已停止');
     started = true;
+    lastFrameAt = Date.now();
+    frameTimer = setInterval(() => checkFrames(Date.now()), 1000);
     return { stop };
   } catch (error) {
     stop();

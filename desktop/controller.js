@@ -42,7 +42,7 @@ export class DesktopController {
     this.settings=normalizeSettings(DEFAULT_SETTINGS);this.room=null;this.state=initialState(null);
     this.session=null;this.engine=null;this.starting=false;this.stopping=null;this.settingsBusy=false;
     this.lifecycle=0;this.sendEpoch=0;this.roomVersion=0;this.timer=null;this.captureStarting=null;
-    this.audioEpoch=0;this.audioAfter=0;this.audioRequest=null;this.queued=null;this.audioErrors=0;this.voiceReady=false;this.captureFailed=false;
+    this.audioEpoch=0;this.audioAfter=0;this.audioRequest=null;this.queued=null;this.audioErrors=0;this.captureFailed=false;
     this.ready=call(loadSettings).then(value=>{this.settings=normalizeSettings(value);}).catch(error=>{this.loadError=this.safeError(error,'无法读取 API 设置');});
   }
 
@@ -98,7 +98,7 @@ export class DesktopController {
     try{
       await this.ready;ensureCurrent();if(this.loadError)throw new Error(this.loadError);
       await this.validateProviders(this.settings);ensureCurrent();
-      this.session=session;this.captureFailed=false;this.voiceReady=false;this.audioErrors=0;this.clearAudio();
+      this.session=session;this.captureFailed=false;this.audioErrors=0;this.clearAudio();
       this.publish({...initialState(room),status:'starting',activity:'正在连接直播声音'});
       const attached=await this.roomCommand('attach',{sessionId:session.id,roomId:room.roomId,nickname:this.settings.nickname});
       ensureCurrent();
@@ -139,7 +139,7 @@ export class DesktopController {
     const cancel=session?call(this.roomCommand,'cancel-send',{sessionId:session.id}):Promise.resolve();
     const detach=session?call(this.roomCommand,'detach',{sessionId:session.id}):Promise.resolve();
     this.session=null;this.engine=null;clearInterval(this.timer);this.timer=null;
-    this.clearAudio();this.voiceReady=false;engine?.stop();
+    this.clearAudio();engine?.stop();
     this.publish({...this.state,status:'idle',singing:false,pending:null,level:0,recoveryId:null,error:'',pausedReason:'',activity:'已停止监听'});
     const firstCaptureStop=call(this.captureStop);
     const operation=(async()=>{
@@ -173,7 +173,7 @@ export class DesktopController {
 
   async tick(){
     const engine=this.engine;
-    if(!engine||!this.voiceReady)return;
+    if(!engine)return;
     await engine.tick();
     if(this.engine===engine)engine.publish();
   }
@@ -184,7 +184,7 @@ export class DesktopController {
     const context=events.slice(-30).filter(event=>event&&typeof event.text==='string').map(event=>({
       id:clean(event.id,128)||crypto.randomUUID(),kind:event.kind==='self'?'self':'chat',text:clean(event.text,500),user:clean(event.user,80),at:now,
     }));
-    this.engine.addEvents(context);if(this.voiceReady)void this.tick();return true;
+    this.engine.addEvents(context);void this.tick();return true;
   }
 
   async onSegment(blob,metadata={}){
@@ -199,7 +199,7 @@ export class DesktopController {
       if(this.audioEpoch!==operation.epoch||this.engine!==engine||this.session?.id!==session.id||engine.state.status!=='listening'||engine.state.singing)return false;
       this.audioErrors=0;
       if(typeof text==='string'&&text.trim()&&this.now()-at<20_000){
-        this.voiceReady=true;engine.addEvents([{id:crypto.randomUUID(),kind:'speech',text:clean(text,4000),user:'主播',at}]);
+        engine.addEvents([{id:crypto.randomUUID(),kind:'speech',text:clean(text,4000),user:'主播',at}]);
         void this.tick();return true;
       }
       return false;
@@ -257,12 +257,12 @@ export class DesktopController {
           const cancellation=this.cancelPage();
           if(type==='pause'){this.clearAudio();this.engine.pause();}
           if(type==='cancel')this.engine.cancel();
-          if(type==='singing'){this.clearAudio();this.voiceReady=false;this.engine.setSinging(!!payload.value);}
+          if(type==='singing'){this.clearAudio();this.engine.setSinging(!!payload.value);}
           await cancellation;return {ok:true};
         }
         case 'resume':{
           if(!this.engine||!this.session)throw new Error('尚未开始监听');if(this.captureFailed)throw new Error('音频连接已结束，请先结束，再重新开始监听');
-          this.clearAudio();this.voiceReady=false;this.audioErrors=0;this.engine.resume();return {ok:true};
+          this.clearAudio();this.audioErrors=0;this.engine.resume();return {ok:true};
         }
         case 'send-now':if(!this.engine)throw new Error('尚未开始监听');return await this.engine.sendNow(payload.candidateId);
         default:throw new Error('未知操作');

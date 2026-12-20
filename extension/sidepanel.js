@@ -238,6 +238,7 @@ function renderControls() {
   desktopControlsChanged?.({
     status: state.status, room: state.room, mode: state.mode, error: state.error || state.pausedReason,
     reconnectable: state.status === 'paused' && Boolean(state.recoveryId) && !capped,
+    waitingForVoice: state.status === 'listening' && state.waitingForVoice ? state.activity : '',
     singing: state.singing, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(cannotInterrupt || settingsBusy), action: actionBusy,
     hasChatKey: Boolean(savedSettings.chat.apiKey), hasSpeechKey: Boolean(savedSettings.transcription.apiKey),
   });

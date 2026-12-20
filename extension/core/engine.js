@@ -1,6 +1,7 @@
 import { hasSpeechContent, supersedesSpeech } from './topic.js';
 
 const SOURCE_LIFETIME_MS = 30_000;
+const SPEECH_GAP_MS = 60_000;
 const CANDIDATE_LIFETIME_MS = 20_000;
 const LIMIT_REACHED = '已达本次发送上限，请结束陪聊后重新开始';
 
@@ -14,6 +15,7 @@ export class CompanionEngine {
   log(text,level='info'){this.state.logs=[...this.state.logs,{id:crypto.randomUUID(),at:this.now(),text,level}].slice(-40);this.publish();}
   start({sessionId,room,mode,budget}) {
     this.sessionId=sessionId;
+    this.resetSpeech();
     if(budget){
       this.state.sendAttempts=budget.sendAttempts;
       this.state.sentCount=budget.sentCount;
@@ -32,14 +34,30 @@ export class CompanionEngine {
     this.pause(this.limitReached?LIMIT_REACHED:'声音已断开，重连后需逐句确认发送');
   }
   invalidate(throughSequence,cooldownMs){this.epoch++;this.controller?.abort();this.controller=null;this.topic=null;this.state.pending=null;this.policy.cancelPending(this.now(),throughSequence,cooldownMs);}
-  pause(reason='已暂停接话'){this.invalidate();this.policy.resetContext();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
+  pause(reason='已暂停接话'){this.invalidate();this.policy.resetContext();this.resetSpeech();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
   get limitReached(){return this.state.sendLimit>0 && this.state.sendAttempts>=this.state.sendLimit;}
   resume(){
     if(this.limitReached)throw new Error(LIMIT_REACHED);
-    this.invalidate();this.state.pausedReason='';this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
-  stop(){this.invalidate();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
+    this.invalidate();this.resetSpeech();this.state.pausedReason='';this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
+  stop(){this.invalidate();this.resetSpeech();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
   cancel(reason='已取消本条回复'){this.invalidate();this.log(reason);}
-  setSinging(value){this.invalidate();this.policy.resetContext();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
+  setSinging(value){this.invalidate();this.policy.resetContext();this.resetSpeech();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
+  resetSpeech(){
+    this.lastSpeechAt=null;
+    this.speechDeadline=this.now()+SPEECH_GAP_MS;
+    this.state.waitingForVoice=false;
+  }
+  checkSpeechGap(now){
+    if(this.state.waitingForVoice||this.state.singing||this.sending||now<this.speechDeadline)return;
+    // A track delivering silence is still connected. Stop spending chat
+    // requests, but keep listening and retain local send and duplicate limits.
+    this.invalidate(undefined,0);
+    this.policy.resetContext();
+    this.lastSpeechAt=null;
+    this.state.waitingForVoice=true;
+    this.state.activity='1 分钟未识别到清晰语音，已停止生成。请检查播放和音量，听到新内容后继续。';
+    this.publish();
+  }
   setActivity(value){
     const speaking=Boolean(value.speaking);
     if(speaking&&!this.speaking)this.activityAt=this.now();
@@ -47,11 +65,23 @@ export class CompanionEngine {
   }
   addEvents(events){
     if(this.state.status!=='listening')return;
+    const now=this.now();
+    this.checkSpeechGap(now);
     for(const event of events){
+      // Keep chat visible in the panel, without forwarding a silent room's
+      // backlog when the broadcaster finally returns.
+      if(this.state.waitingForVoice && event?.kind==='speech')this.policy.resetContext();
       const previousSequence=this.policy.sequence;
       if(!this.policy.addEvent(event))continue;
       const accepted=this.policy.events.at(-1);
       this.state.events=[...this.state.events,accepted].slice(-100);
+      const speech=accepted.kind==='speech' && hasSpeechContent(accepted.text);
+      if(speech&&!this.state.singing&&accepted.at<=now+1000&&accepted.at>now-SPEECH_GAP_MS){
+        this.lastSpeechAt=Math.max(this.lastSpeechAt??-Infinity,accepted.at);
+        this.speechDeadline=this.lastSpeechAt+SPEECH_GAP_MS;
+        if(this.state.waitingForVoice)this.state.activity='已听到新语音，继续听';
+        this.state.waitingForVoice=false;
+      }
       if(!this.topic)continue;
       // Speech carries the start time of its audio chunk. Chat arriving while
       // that chunk was being transcribed must not mask a genuine topic change.
@@ -61,7 +91,7 @@ export class CompanionEngine {
         this.invalidate(previousSequence,changedTopic?0:undefined);
         this.state.activity='话题已更新，继续听';
         if(changedTopic)this.log('主播已聊到新内容，跳过上一句');
-      }else if(accepted.kind==='speech' && accepted.at>this.topic.latestSpeechAt && hasSpeechContent(accepted.text)){
+      }else if(speech && accepted.at>this.topic.latestSpeechAt){
         this.topic.latestSpeechAt=accepted.at;
       }
     }
@@ -70,12 +100,15 @@ export class CompanionEngine {
   async tick(){
     if(this.state.status!=='listening'||this.state.singing||this.sending)return;
     const now=this.now();
+    this.checkSpeechGap(now);
+    if(this.lastSpeechAt===null)return;
     if(this.state.pending){
       if(now>=this.state.pending.expiresAt){this.expire();return;}
       if(this.state.mode==='auto'&&now>=this.state.pending.dueAt)await this.sendNow(this.state.pending.id);
       return;
     }
     if(this.controller||now-this.lastAttempt<3500||!this.policy.canGenerate(now))return;
+    if(this.state.mode==='auto'&&now+this.settings.countdownSec*1000>=this.speechDeadline)return;
     // Wait briefly at the onset of speech; sustained music must not block the model forever.
     if(this.speaking&&now-(this.activityAt||0)<1200)return;
     this.lastAttempt=now;const epoch=this.epoch;
@@ -83,7 +116,7 @@ export class CompanionEngine {
     const latestAt=Math.max(...context.filter(event=>event.kind!=='self').map(event=>event.at));
     const byTime=context.filter(event=>event.kind!=='self').sort((a,b)=>b.at-a.at);
     const speech=byTime.find(event=>event.kind==='speech' && hasSpeechContent(event.text));
-    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt:speech?.at??-Infinity,sourceText:(speech||byTime[0]).text,expiresAt:latestAt+SOURCE_LIFETIME_MS};
+    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt:speech?.at??-Infinity,sourceText:(speech||byTime[0]).text,expiresAt:Math.min(latestAt+SOURCE_LIFETIME_MS,this.speechDeadline)};
     this.topic=topic;
     const controller=new AbortController();this.controller=controller;
     this.state.activity='正在想一句合适的回应';this.publish();
@@ -91,7 +124,9 @@ export class CompanionEngine {
       const candidate=await this.generate(this.settings,context,{signal:controller.signal,roomTitle:this.state.room?.title,recentReplies:this.policy.recentReplies(now)});
       if(epoch!==this.epoch||this.state.status!=='listening')return;
       const createdAt=this.now();
-      if(createdAt>topic.expiresAt){this.expire();return;}
+      this.checkSpeechGap(createdAt);
+      if(epoch!==this.epoch)return;
+      if(createdAt>=topic.expiresAt){this.expire();return;}
       const decision=this.policy.consider(candidate,createdAt,topic.sequence);
       if(decision.ok){
         this.state.pending={id:crypto.randomUUID(),text:decision.text,reason:decision.reason,createdAt,dueAt:createdAt+this.settings.countdownSec*1000,expiresAt:Math.min(topic.expiresAt,createdAt+CANDIDATE_LIFETIME_MS)};
@@ -127,6 +162,9 @@ export class CompanionEngine {
       if(epoch!==this.epoch)return {ok:false,error:'会话已改变'};
       this.state.error=error.message;this.pause('发送未确认，已暂停；请查看直播间');return {ok:false,error:error.message};
     }finally{
+      // A late or lost response can follow a public post. Keep the same
+      // spacing on resume, without adding an unconfirmed message to sentCount.
+      this.policy.lastSentAt=this.now();
       this.sending=false;
       if(this.limitReached && this.state.status!=='idle'){
         this.pause(LIMIT_REACHED);

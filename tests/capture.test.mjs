@@ -115,7 +115,7 @@ function fakeAudio(t, { pendingResume = false } = {}) {
     close() { state.closeCount += 1; this.state = 'closed'; return Promise.resolve(); }
   };
   globalThis.AudioWorkletNode = class {
-    constructor() { state.port = this.port = { postMessage() {}, close() {} }; }
+    constructor() { state.worklet = this; state.port = this.port = { postMessage() {}, close() {} }; }
     connect() {}
     disconnect() {}
   };
@@ -183,6 +183,55 @@ test('offscreen signals loss of the actual audio track and rejects ordinary resu
   assert.equal(lost.status,'paused');assert.ok(lost.recoveryId);
   assert.equal((await invoke('resume',{sessionId:'a'})).ok,false);
   assert.equal((await invoke('pause',{sessionId:'old'})).ok,false);
+  assert.equal(audio.stoppedTracks,1);
+});
+
+test('offscreen distinguishes a healthy silent stream from an audio worklet that stopped producing frames',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:100_000});
+  const audio=fakeAudio(t);
+  const {invoke,start,states}=await offscreenHarness(t);
+  assert.equal((await start()).ok,true);
+  for(let i=0;i<80;i++){
+    audio.port.onmessage({data:{type:'pcm',samples:new Float32Array(2048),at:i}});
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(states.at(-1).state.status,'listening');
+  assert.equal(audio.track.readyState,'live');
+  t.mock.timers.tick(16_000);
+  const lost=states.at(-1).state;
+  assert.equal(lost.status,'paused');
+  assert.ok(lost.recoveryId);
+  assert.equal((await invoke('resume',{sessionId:'a'})).ok,false);
+  assert.equal(audio.stoppedTracks,1);
+  assert.equal(audio.closeCount,1);
+  assert.equal(states.some(message=>message.type==='send'),false);
+});
+
+test('the first stale frame after sleep cannot revive capture before the delayed timer runs',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:100_000});
+  const audio=fakeAudio(t);
+  let failures=0,levels=0;
+  const capture=await startCapture('mock-tab',{onError(){failures++;},onLevel(){levels++;}});
+  const handler=audio.port.onmessage;
+  t.mock.timers.setTime(190_000);
+  handler({data:{type:'pcm',samples:new Float32Array(2048),at:0}});
+  t.mock.timers.tick(30_000);
+  assert.equal(levels,0);
+  assert.equal(failures,1);
+  assert.equal(audio.stoppedTracks,1);
+  assert.equal(audio.closeCount,1);
+  capture.stop();
+});
+
+test('a processor failure without track loss pauses once and releases resources',async t=>{
+  const audio=fakeAudio(t);
+  const {start,states}=await offscreenHarness(t);
+  assert.equal((await start()).ok,true);
+  audio.worklet.onprocessorerror(new Event('processorerror'));
+  audio.track.dispatchEvent(new Event('ended'));
+  assert.equal(states.filter(message=>message.state?.status==='paused').length,1);
+  assert.ok(states.at(-1).state.recoveryId);
+  assert.equal(audio.worklet.onprocessorerror,null);
   assert.equal(audio.stoppedTracks,1);
 });
 

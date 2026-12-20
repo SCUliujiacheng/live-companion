@@ -74,6 +74,58 @@ test('desktop waits for first voice transcription before using chat context',asy
   h.advance(6000);await h.controller.tick();assert.equal(h.calls.filter(call=>call.type==='send').length,0);
 });
 
+test('chat, interjections and subtitle credits cannot spend model calls during a long speech gap',async t=>{
+  const requests=[];
+  let text='今天准备一起洗碗';
+  const h=await started(t,{transcribe:async()=>text,generate:async(_,events,options)=>{
+    requests.push({events,replies:options.recentReplies});
+    return requests.length===1?{action:'wait'}:candidate;
+  }},'auto');
+  const c=h.controller;
+  await voice(h);
+  h.advance(61_000);
+  for(let i=0;i<12;i++){
+    c.onLevel(0,c.sessionId);
+    c.onRoomEvents([{id:'gap-'+i,text:'弹幕仍在刷新'+i}],c.sessionId);
+    text=i%2?'嗯':'谢谢观看';
+    await voice(h);
+    h.advance(6000);
+    await c.tick();
+  }
+  assert.equal(requests.length,1);
+  assert.equal(c.state.status,'listening');
+  assert.match(c.state.activity,/语音/);
+  assert.equal(c.state.pending,null);
+  assert.equal(h.calls.some(call=>call.type==='send'),false);
+  text='现在讨论露营帐篷';
+  await voice(h);
+  assert.deepEqual(requests[1].events.map(event=>event.text),[text]);
+  assert.deepEqual(requests[1].replies,[]);
+  assert.equal(c.state.pending?.text,candidate.text);
+  assert.equal(c.state.mode,'auto');
+});
+
+test('lost acknowledgements keep the minimum interval even after immediate resume',async t=>{
+  let requests=0;
+  const h=await started(t,{
+    roomCommand:async type=>type==='send'?{ok:false,uncertain:true,error:'超时'}:{ok:true},
+    generate:async()=>{requests++;return candidate;},
+  });
+  await voice(h);
+  const c=h.controller;
+  assert.equal((await c.command('send-now',{candidateId:c.state.pending.id})).ok,false);
+  assert.equal(c.state.sentCount,0);
+  assert.equal(c.state.sendAttempts,1);
+  assert.equal((await c.command('resume')).ok,true);
+  h.advance(44_999);
+  await voice(h);
+  assert.equal(requests,1);
+  h.advance(1);
+  await c.tick();
+  assert.equal(requests,2);
+  assert.equal(c.state.pending,null,'still suppress repetitions of the unconfirmed reply');
+});
+
 test('desktop auto mode uses real policy cooldown and countdown and sends once',async t=>{
   const h=await started(t,{},'auto');await voice(h);
   h.advance(4999);await h.controller.tick();assert.equal(h.calls.some(call=>call.type==='send'),false);

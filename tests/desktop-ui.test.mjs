@@ -180,6 +180,12 @@ test('ordinary home offers automatic start and stop without per-message controls
     await page.locator('#basic-action').click();
     await page.waitForFunction(()=>document.querySelector('#status-label').textContent==='陪聊中');
     assert.deepEqual(await page.evaluate(()=>window.__desktopTest.actions),[{type:'start',mode:'auto'}]);
+    await page.evaluate(async()=>{
+      const {state}=await window.desktopAPI.command('get-state');
+      window.__desktopTest.stateChanged({...state,waitingForVoice:true,activity:'请检查播放和音量，听到新语音后继续。'});
+    });
+    await page.waitForFunction(()=>document.querySelector('#basic-title').textContent==='等待主播说话');
+    assert.match(await page.locator('#basic-status').innerText(),/检查播放和音量/);
     assert.match(await page.locator('#basic-action').innerText(),/停止|结束/);
     await page.locator('#basic-action').click();
     await page.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');

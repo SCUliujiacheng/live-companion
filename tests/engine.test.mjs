@@ -32,6 +32,59 @@ test('a fresh topic after pause or music excludes earlier speech, chat and candi
     assert.equal(h.engine.state.pending,null,'local duplicate protection should still work');
   }
 });
+test('chat before clear speech, credits and self echoes do not unlock the conversation',async()=>{
+  let requests=0;
+  const h=harness(async()=>{requests++;return reply;});
+  h.engine.policy.markSent('我也想吃草莓糖葫芦',40_000);
+  h.engine.addEvents([
+    {id:'chat',kind:'chat',text:'好久不见',at:100_000},
+    {id:'credit',kind:'speech',text:'谢谢观看',at:100_000},
+    {id:'echo',kind:'speech',text:'我也想吃草莓糖葫芦',at:100_000},
+  ]);
+  await h.engine.tick();
+  assert.equal(requests,0);
+  h.advance(60_000);await h.engine.tick();
+  assert.equal(h.engine.state.waitingForVoice,true);
+  h.engine.addEvents([{id:'host',kind:'speech',text:'来聊聊露营装备',at:160_000}]);
+  await h.engine.tick();
+  assert.equal(requests,1);
+  assert.equal(h.engine.state.waitingForVoice,false);
+});
+
+test('speech deadline limits delayed chat, review clicks and pending auto replies in real time',async()=>{
+  for(const mode of ['review','auto','in-flight']){
+    let finish,signal;
+    const h=harness(async(_,events,options)=>{
+      if(events.length===1)return {action:'wait'};
+      signal=options.signal;
+      if(mode==='in-flight')return new Promise(resolve=>{finish=resolve;});
+      return reply;
+    });
+    h.engine.state.mode=mode==='review'?'review':'auto';
+    h.engine.addEvents([{id:'voice',kind:'speech',text:'准备去露营',at:95_000}]);
+    await h.engine.tick();
+    h.advance(49_000);
+    h.engine.addEvents([{id:'chat',kind:'chat',text:'我也想去',at:149_000}]);
+    const generating=h.engine.tick();
+    if(mode!=='in-flight'){
+      await generating;
+      const p=h.engine.state.pending;
+      assert.equal(p.expiresAt,155_000);
+      h.advance(6000);
+      if(mode==='review')assert.equal((await h.engine.sendNow(p.id)).ok,false);
+      await h.engine.tick();
+    }else{
+      h.advance(6000);
+      await h.engine.tick();
+      assert.equal(signal.aborted,true);
+      finish(reply);await generating;
+    }
+    assert.equal(h.engine.state.waitingForVoice,true);
+    assert.equal(h.engine.state.pending,null);
+    assert.deepEqual(h.sent,[]);
+  }
+});
+
 test('pause invalidates a reply whose model request finishes late',async()=>{
   let resolve; const h=harness(()=>new Promise(r=>{resolve=r;}));
   h.engine.addEvents([{id:'1',kind:'speech',text:'攒两顿碗一起洗',at:100000}]);
