@@ -75,7 +75,7 @@ function renderBasic() {
   $('basic-action').disabled = !hasDesktop || !step.action || Boolean(panelState?.busy) || Boolean(aiBusy);
   $('basic-ai-settings').hidden = Boolean(step.active) || step.action === 'settings';
   const count = panelState?.sentCount || 0;
-  $('basic-count').hidden = !step.active && !count;
+  $('basic-count').hidden = !step.active && !count && !panelState?.timedOut;
   const sent = panelState?.sendSummary || '已发送 0 条';
   if ($('basic-count').textContent !== sent) $('basic-count').textContent = sent;
 }

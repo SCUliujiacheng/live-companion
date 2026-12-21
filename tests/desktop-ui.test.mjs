@@ -247,6 +247,7 @@ test('saving AI setup from ordinary mode preserves saved professional tuning eve
     await page.locator('#room-notes').fill('主播喜欢甜食');
     await page.locator('#min-interval').fill('75');
     await page.locator('#send-limit').fill('7');
+    await page.locator('#session-minutes').fill('45');
     await page.locator('#save-settings').click();
     await page.waitForFunction(()=>window.__desktopTest.saved?.minIntervalSec===75);
     await page.locator('#room-notes').fill('未保存的草稿');
@@ -261,5 +262,6 @@ test('saving AI setup from ordinary mode preserves saved professional tuning eve
     assert.equal(saved.roomNotes,'主播喜欢甜食');
     assert.equal(saved.minIntervalSec,75);
     assert.equal(saved.sendLimit,7);
+    assert.equal(saved.sessionMinutes,45);
   }finally{await browser.close();}
 });

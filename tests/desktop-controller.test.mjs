@@ -27,6 +27,66 @@ async function started(t,overrides={},mode='review'){
 }
 async function voice(h){await h.controller.onSegment(new Blob(['wav'],{type:'audio/wav'}),{at:h.time()});await flush();}
 
+const timed={loadSettings:async()=>normalizeSettings({sessionMinutes:1}),validateProviders:async()=>{}};
+
+test('wall deadline disarms a pending send and closes capture even after a long pause',async t=>{
+  const h=await started(t,timed);
+  await voice(h);
+  assert.ok(h.controller.state.pending);
+  await h.controller.command('pause');
+  h.advance(3_600_000);
+  await h.controller.tick();await flush();
+  assert.equal(h.controller.state.status,'idle');
+  assert.equal(h.controller.state.timedOut,true);
+  assert.equal(h.controller.sessionId,null);
+  assert.equal(h.calls.filter(c=>c.type==='capture-stop').length,1);
+  assert.equal(h.calls.filter(c=>c.type==='send').length,0);
+  assert.equal((await h.controller.command('resume')).ok,false);
+});
+
+test('no new requests after sleep and an in-flight transcription is cancelled',async t=>{
+  let calls=0,signal;
+  const pending=deferred();
+  const h=await started(t,{...timed,transcribe:async(s,b,o)=>{calls++;signal=o.signal;return pending.promise;}});
+  const first=h.controller.onSegment(new Blob(['first']),{at:h.time()});
+  h.advance(60000);
+  await voice(h);
+  assert.equal(signal.aborted,true);
+  assert.equal(calls,1);
+  pending.resolve('晚到的语音');
+  assert.equal(await first,false);
+  assert.equal(h.controller.state.pending,null);
+  assert.equal(h.controller.state.status,'idle');
+});
+
+test('final candidate is clipped to session end, even if timer callback is delayed',async t=>{
+  const h=await started(t,timed);
+  const deadline=h.controller.state.deadline;
+  h.advance(55000);await voice(h);
+  const pending=h.controller.state.pending;
+  assert.equal(pending.expiresAt,deadline);
+  h.advance(5000);
+  assert.equal((await h.controller.command('send-now',{candidateId:pending.id})).ok,false);
+  assert.equal(h.calls.filter(c=>c.type==='send').length,0);
+  assert.equal(h.controller.state.status,'idle');
+});
+
+test('reconnecting does not buy more time, a brand new session gets its own timer',async t=>{
+  const h=await started(t,timed);
+  const deadline=h.controller.state.deadline;
+  h.advance(30000);
+  h.controller.captureFailed=true;h.controller.engine.captureLost('断线');
+  const recoveryId=h.controller.state.recoveryId;
+  assert.equal((await h.controller.command('reconnect',{recoveryId})).ok,true);
+  assert.equal(h.controller.state.deadline,deadline);
+  h.advance(30000);await h.controller.tick();await flush();
+  assert.equal(h.controller.state.timedOut,true);
+  assert.equal((await h.controller.command('start',{mode:'review'})).ok,true);
+  assert.equal(h.controller.state.deadline,h.time()+60000);
+  assert.equal(normalizeSettings({sessionMinutes:99999}).sessionMinutes,1440);
+  assert.equal(normalizeSettings({}).sessionMinutes,0);
+});
+
 test('desktop starts idle, exposes settings only through explicit get-state',async()=>{
   const h=harness();const result=await h.controller.command('get-state');
   assert.equal(result.ok,true);assert.equal(result.state.status,'idle');assert.equal(result.settings.chat.apiKey,'private-chat-key');

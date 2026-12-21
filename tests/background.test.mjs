@@ -141,6 +141,16 @@ test('extension disarms page immediately and exchanges a single disconnect for a
   assert.equal((await h.loss(2)).ok,false);
 });
 
+test('timer expiry only detaches the matching active extension session',async t=>{
+  const h=await extensionFixture(t);
+  assert.equal((await h.invoke('deadline',{sessionId:'old'},'offscreen.html')).ok,false);
+  assert.equal(h.requests.length,0);
+  assert.equal((await h.invoke('deadline',{sessionId:'session'},'offscreen.html')).ok,true);
+  const {state}=await h.invoke('get-state');
+  assert.equal(state.status,'idle');assert.equal(state.timedOut,true);
+  assert.ok(h.requests.some(m=>m.type==='detach'));
+});
+
 test('a missing offscreen page cannot leave a live badge, stale candidate or active page hook',async t=>{
   const h=await extensionFixture(t);
   await h.loss(3);

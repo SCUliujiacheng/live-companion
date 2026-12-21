@@ -80,12 +80,13 @@ export class DesktopController {
     if(this.starting||this.stopping||!this.captureFailed||!engine||!recoveryId||engine.state.recoveryId!==recoveryId)
       throw new Error('断线状态已改变，请重新核对直播间');
     if(engine.limitReached)throw new Error('已达本次发送上限，请结束陪聊');
-    const {sentCount,sendAttempts}=engine.state;
+    if(engine.checkDeadline())throw new Error('本次陪聊已到时，请重新开始');
+    const {sentCount,sendAttempts,deadline}=engine.state;
     const closing=this.stop(),version=this.lifecycle;
     const result=await closing;
     if(!result.ok)return result;
     if(this.lifecycle!==version||this.roomVersion!==roomVersion)throw new Error('重连已取消');
-    return this.start({mode:'review'},{sentCount,sendAttempts});
+    return this.start({mode:'review'},{sentCount,sendAttempts,deadline});
   }
 
   async start(payload={},budget){
@@ -109,6 +110,7 @@ export class DesktopController {
         generate:async(...args)=>{try{return await this.generate(...args);}catch(error){throw new Error(this.safeError(error,'AI 请求失败'));}},
         send:(text,meta)=>this.send(text,meta),
         onLimit:()=>{if(this.engine===engine)this.clearAudio();},
+        onDeadline:()=>{if(this.engine===engine)void this.stop(true);},
         emit:state=>{if(this.session?.id===session.id&&this.engine===engine)this.publish(state);},
       });
       this.engine=engine;
@@ -129,7 +131,7 @@ export class DesktopController {
     }finally{this.starting=false;}
   }
 
-  stop(){
+  stop(timedOut=false){
     this.lifecycle++;
     if(this.stopping)return this.stopping;
     this.sendEpoch++;
@@ -140,7 +142,7 @@ export class DesktopController {
     const detach=session?call(this.roomCommand,'detach',{sessionId:session.id}):Promise.resolve();
     this.session=null;this.engine=null;clearInterval(this.timer);this.timer=null;
     this.clearAudio();engine?.stop();
-    this.publish({...this.state,status:'idle',singing:false,pending:null,level:0,recoveryId:null,error:'',pausedReason:'',activity:'已停止监听'});
+    this.publish({...this.state,status:'idle',singing:false,pending:null,level:0,recoveryId:null,error:'',pausedReason:'',deadline:0,timedOut,activity:timedOut?'定时结束，已停止监听':'已停止监听'});
     const firstCaptureStop=call(this.captureStop);
     const operation=(async()=>{
       const results=await Promise.allSettled([cancel,detach,firstCaptureStop]);
@@ -189,7 +191,7 @@ export class DesktopController {
 
   async onSegment(blob,metadata={}){
     const engine=this.engine,session=this.session;
-    if(!engine||!session||!this.validSession(metadata.sessionId)||engine.state.status!=='listening'||engine.state.singing)return false;
+    if(!engine||!session||!this.validSession(metadata.sessionId)||engine.checkDeadline()||engine.state.status!=='listening'||engine.state.singing)return false;
     const at=Number.isFinite(metadata.at)?metadata.at:this.now();
     if(at<this.audioAfter||at>this.now()+1000||this.now()-at>=20_000||!(blob instanceof Blob)||blob.size===0||blob.size>24*1024*1024)return false;
     if(this.audioRequest){this.queued={blob,metadata:{...metadata,at,sessionId:session.id}};return false;}

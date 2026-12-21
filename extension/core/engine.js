@@ -6,8 +6,8 @@ const CANDIDATE_LIFETIME_MS = 20_000;
 const LIMIT_REACHED = '已达本次发送上限，请结束陪聊后重新开始';
 
 export class CompanionEngine {
-  constructor({settings,policy,generate,send,emit,onLimit,now=Date.now}) {
-    Object.assign(this,{settings,policy,generate,send,emit,onLimit,now});
+  constructor({settings,policy,generate,send,emit,onLimit,onDeadline,now=Date.now}) {
+    Object.assign(this,{settings,policy,generate,send,emit,onLimit,onDeadline,now});
     this.epoch=0; this.controller=null; this.topic=null; this.sending=false; this.lastAttempt=-Infinity;
     this.state={status:'idle',room:null,mode:'review',singing:false,level:0,events:[],logs:[],pending:null,sentCount:0,sendAttempts:0,sendLimit:settings.sendLimit||0,error:'',activity:'等待开始'};
   }
@@ -15,6 +15,11 @@ export class CompanionEngine {
   log(text,level='info'){this.state.logs=[...this.state.logs,{id:crypto.randomUUID(),at:this.now(),text,level}].slice(-40);this.publish();}
   start({sessionId,room,mode,budget}) {
     this.sessionId=sessionId;
+    // Wall time includes silence, pauses, reconnect attempts and system sleep.
+    const deadline=budget?.deadline || (this.settings.sessionMinutes ? this.now()+this.settings.sessionMinutes*60000 : 0);
+    if(deadline && deadline<=this.now())throw new Error('本次陪聊已到时，请重新开始');
+    this.state.deadline=deadline;
+    this.timedOut=false;
     this.resetSpeech();
     if(budget){
       this.state.sendAttempts=budget.sendAttempts;
@@ -26,7 +31,16 @@ export class CompanionEngine {
       activity:budget?'已重新连接，等待新话题，发送前由你确认':'听主播说话中'});
     this.publish();
   }
+  checkDeadline(){
+    if(this.timedOut)return true;
+    if(!this.state.deadline||this.state.status==='idle'||this.now()<this.state.deadline)return false;
+    this.timedOut=true;
+    this.stop();
+    this.onDeadline?.();
+    return true;
+  }
   captureLost(message){
+    if(this.checkDeadline())return;
     this.state.recoveryId=crypto.randomUUID();
     this.state.error=message||'直播声音已断开';
     this.state.level=0;
@@ -37,9 +51,10 @@ export class CompanionEngine {
   pause(reason='已暂停接话'){this.invalidate();this.policy.resetContext();this.resetSpeech();Object.assign(this.state,{status:'paused',activity:reason,pausedReason:reason});this.publish();}
   get limitReached(){return this.state.sendLimit>0 && this.state.sendAttempts>=this.state.sendLimit;}
   resume(){
+    if(this.checkDeadline())throw new Error('本次陪聊已到时，请重新开始');
     if(this.limitReached)throw new Error(LIMIT_REACHED);
     this.invalidate();this.resetSpeech();this.state.pausedReason='';this.state.status='listening';this.state.error='';this.state.activity='等待新的话题';this.publish();}
-  stop(){this.invalidate();this.resetSpeech();this.state.status='idle';this.state.level=0;this.state.activity='已停止监听';this.publish();}
+  stop(){this.invalidate();this.resetSpeech();this.state.status='idle';this.state.level=0;this.state.activity=this.timedOut?'定时结束，已停止监听':'已停止监听';this.publish();}
   cancel(reason='已取消本条回复'){this.invalidate();this.log(reason);}
   setSinging(value){this.invalidate();this.policy.resetContext();this.resetSpeech();this.state.singing=Boolean(value);this.state.activity=value?'唱歌中，暂不接话':'等待新的话题';this.publish();}
   resetSpeech(){
@@ -64,7 +79,7 @@ export class CompanionEngine {
     this.speaking=speaking;
   }
   addEvents(events){
-    if(this.state.status!=='listening')return;
+    if(this.checkDeadline()||this.state.status!=='listening')return;
     const now=this.now();
     this.checkSpeechGap(now);
     for(const event of events){
@@ -98,7 +113,7 @@ export class CompanionEngine {
     this.publish();
   }
   async tick(){
-    if(this.state.status!=='listening'||this.state.singing||this.sending)return;
+    if(this.checkDeadline()||this.state.status!=='listening'||this.state.singing||this.sending)return;
     const now=this.now();
     this.checkSpeechGap(now);
     if(this.lastSpeechAt===null)return;
@@ -108,7 +123,8 @@ export class CompanionEngine {
       return;
     }
     if(this.controller||now-this.lastAttempt<3500||!this.policy.canGenerate(now))return;
-    if(this.state.mode==='auto'&&now+this.settings.countdownSec*1000>=this.speechDeadline)return;
+    const cutoff=Math.min(this.speechDeadline,this.state.deadline||Infinity);
+    if(this.state.mode==='auto'&&now+this.settings.countdownSec*1000>=cutoff)return;
     // Wait briefly at the onset of speech; sustained music must not block the model forever.
     if(this.speaking&&now-(this.activityAt||0)<1200)return;
     this.lastAttempt=now;const epoch=this.epoch;
@@ -116,13 +132,13 @@ export class CompanionEngine {
     const latestAt=Math.max(...context.filter(event=>event.kind!=='self').map(event=>event.at));
     const byTime=context.filter(event=>event.kind!=='self').sort((a,b)=>b.at-a.at);
     const speech=byTime.find(event=>event.kind==='speech' && hasSpeechContent(event.text));
-    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt:speech?.at??-Infinity,sourceText:(speech||byTime[0]).text,expiresAt:Math.min(latestAt+SOURCE_LIFETIME_MS,this.speechDeadline)};
+    const topic={sequence:this.policy.sequence,latestAt,latestSpeechAt:speech?.at??-Infinity,sourceText:(speech||byTime[0]).text,expiresAt:Math.min(latestAt+SOURCE_LIFETIME_MS,cutoff)};
     this.topic=topic;
     const controller=new AbortController();this.controller=controller;
     this.state.activity='正在想一句合适的回应';this.publish();
     try{
       const candidate=await this.generate(this.settings,context,{signal:controller.signal,roomTitle:this.state.room?.title,recentReplies:this.policy.recentReplies(now)});
-      if(epoch!==this.epoch||this.state.status!=='listening')return;
+      if(epoch!==this.epoch||this.checkDeadline()||this.state.status!=='listening')return;
       const createdAt=this.now();
       this.checkSpeechGap(createdAt);
       if(epoch!==this.epoch)return;
@@ -142,6 +158,7 @@ export class CompanionEngine {
   }
   expire(){this.invalidate(this.topic?.sequence);this.state.activity='继续听新的话题';this.log('话题已过，跳过这条回复');}
   async sendNow(candidateId){
+    if(this.checkDeadline())return {ok:false,error:'本次陪聊已到时'};
     if(this.limitReached)return {ok:false,error:LIMIT_REACHED};
     const p=this.state.pending;
     if(!p||this.sending||this.state.status!=='listening'||this.state.singing)return {ok:false,error:'没有可发送的回复'};

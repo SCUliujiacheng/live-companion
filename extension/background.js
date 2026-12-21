@@ -36,36 +36,38 @@ async function save(settings){
 }
 async function hasOffscreen(){return (await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT'],documentUrls:[offscreenUrl]})).length>0;}
 async function off(type,data={}){if(!await hasOffscreen())return {ok:false,error:'监听尚未开始'};return chrome.runtime.sendMessage({target:'offscreen',type,...data});}
-function stop(){
+function stop(timedOut=false){
   lifecycle++;
   if(stopping)return stopping;
-  stopping=shutdown().finally(()=>{stopping=null;});
+  stopping=shutdown(timedOut).finally(()=>{stopping=null;});
   return stopping;
 }
-async function shutdown(){
+async function shutdown(timedOut){
   sendEpoch++;
   const previous=activeSession;activeSession=null;
   const detached=previous?chrome.tabs.sendMessage(previous.tabId,{target:'content',type:'detach',sessionId:previous.id}).catch(()=>{}):null;
   await Promise.allSettled([chrome.storage.session.remove('activeSession'),off('stop'),detached]);
   if(await hasOffscreen())await chrome.offscreen.closeDocument().catch(()=>{});
-  await publish({...state,status:'idle',pending:null,singing:false,level:0,recoveryId:null,error:'',pausedReason:'',activity:'已停止监听'});
+  await publish({...state,status:'idle',pending:null,singing:false,level:0,recoveryId:null,error:'',pausedReason:'',deadline:0,timedOut,activity:timedOut?'定时结束，已停止监听':'已停止监听'});
   return {ok:true};
 }
 async function reconnect(recoveryId){
   if(starting||stopping||!activeSession||!recoveryId||state.status!=='paused'||recoveryId!==state.recoveryId)
     throw new Error('断线状态已改变，请重新核对直播间');
-  const {sentCount,sendAttempts,sendLimit}=state;
+  const {sentCount,sendAttempts,sendLimit,deadline}=state;
+  if(deadline&&Date.now()>=deadline){await stop(true);throw new Error('本次陪聊已到时，请重新开始');}
   if(sendLimit&&sendAttempts>=sendLimit)throw new Error('已达本次发送上限，请结束陪聊');
   const {tabId,roomId}=activeSession;
   const closing=stop(),epoch=lifecycle;
   await closing;
   if(epoch!==lifecycle||selectedRoom?.tabId!==tabId||selectedRoom?.roomId!==roomId)
     throw new Error('重连已取消，请重新核对直播间');
-  return start('review',{sentCount,sendAttempts});
+  return start('review',{sentCount,sendAttempts,...(deadline?{deadline}:{})});
 }
 async function checkSession(){
   const session=activeSession;
   if(!session||starting||stopping)return;
+  if(state.deadline&&Date.now()>=state.deadline){await stop(true);return;}
   const snapshot=await off('snapshot',{sessionId:session.id}).catch(()=>null);
   if(activeSession!==session||stopping||starting)return;
   if(!snapshot?.ok||snapshot.sessionId&&snapshot.sessionId!==session.id||snapshot.state?.status==='idle'){
@@ -103,7 +105,7 @@ async function start(mode,budget){
     activeSession={id,tabId:current.tabId,roomId:current.roomId};
     await chrome.storage.session.set({activeSession});
     stillStarting();
-    await publish({...state,status:'starting',room:current,mode,recoveryId:null,error:'',pending:null,events:[],logs:[],sentCount:0,sendAttempts:0,...budget,sendLimit:settings.sendLimit,pausedReason:'',activity:'正在连接直播声音'});
+    await publish({...state,status:'starting',room:current,mode,recoveryId:null,error:'',pending:null,events:[],logs:[],sentCount:0,sendAttempts:0,deadline:0,timedOut:false,...budget,sendLimit:settings.sendLimit,pausedReason:'',activity:'正在连接直播声音'});
     stillStarting();
     if(!await hasOffscreen())await chrome.offscreen.createDocument({url:'offscreen.html',reasons:['USER_MEDIA'],justification:'按用户操作读取直播标签页声音，用于语音转写和陪聊'});
     stillStarting();
@@ -154,6 +156,10 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
       return {ok:false};
     }
     if(trustedOff){
+      if(message.type==='deadline'){
+        if(!activeSession||message.sessionId!==activeSession.id)return {ok:false};
+        return stop(true);
+      }
       if(message.type==='state'){
         if(!activeSession||message.sessionId!==activeSession.id)return {ok:false};
         // A track ending or a provider error can pause without any panel action.
@@ -170,6 +176,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
         const tab=roomOf(await chrome.tabs.get(session.tabId));
         if(blockedSends||version!==sendEpoch||activeSession?.id!==session.id||state.status!=='listening'||state.singing)return {ok:false,error:'发送已取消'};
         if(!tab||tab.roomId!==session.roomId)return {ok:false,error:'直播间已切换'};
+        if(state.deadline&&Date.now()>=state.deadline){await stop(true);return {ok:false,error:'本次陪聊已到时'};}
         return chrome.tabs.sendMessage(tab.tabId,{target:'content',type:'send',sessionId:session.id,text:message.text,messageId:message.messageId,expiresAt:message.expiresAt});
       }
       return {ok:false};

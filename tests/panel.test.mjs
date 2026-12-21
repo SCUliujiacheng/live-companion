@@ -70,6 +70,7 @@ test('panel waits for late settings before allowing edits and preserves edits af
     assert.equal(await page.locator('#chat-model').inputValue(), settings.chat.model);
     assert.equal(await page.locator('#send-limit').inputValue(), '8');
     await page.locator('#send-limit').fill('3');
+    await page.locator('#session-minutes').fill('90');
     await page.locator('#chat-base-url').fill('https://new-chat.test/v1');
     await page.locator('#chat-api-key').fill('test-only-new-chat-key');
     await page.locator('#chat-model').fill('new-chat-model');
@@ -82,6 +83,7 @@ test('panel waits for late settings before allowing edits and preserves edits af
     assert.equal(result.save.settings.chat.baseUrl, 'https://new-chat.test/v1');
     assert.equal(result.save.settings.chat.model, 'new-chat-model');
     assert.equal(result.save.settings.sendLimit, 3);
+    assert.equal(result.save.settings.sessionMinutes, 90);
     await page.evaluate(() => window.__panelTest.emitState({
       status: 'paused', mode: 'auto', sentCount: 2, sendLimit: 3, sendAttempts: 3,
     }));

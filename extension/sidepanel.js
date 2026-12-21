@@ -68,6 +68,7 @@ function fillSettings(settings) {
   $('room-notes').value = savedSettings.roomNotes;
   $('min-interval').value = savedSettings.minIntervalSec;
   $('send-limit').value = savedSettings.sendLimit;
+  $('session-minutes').value = savedSettings.sessionMinutes;
   $('countdown').value = savedSettings.countdownSec;
   $('max-length').value = savedSettings.maxLength;
   $('remember-keys').checked = Boolean(savedSettings.rememberKeys);
@@ -78,6 +79,7 @@ function collectSettings() {
     nickname: $('nickname').value.trim(), style: $('style').value,
     roomNotes: $('room-notes').value.trim(), minIntervalSec: Number($('min-interval').value),
     sendLimit: Number($('send-limit').value),
+    sessionMinutes: Number($('session-minutes').value),
     countdownSec: Number($('countdown').value), maxLength: Number($('max-length').value),
     rememberKeys: $('remember-keys').checked,
   };
@@ -90,7 +92,7 @@ function collectSettings() {
   }
   if (usesAccountAI()) settings.rememberKeys = savedSettings.rememberKeys;
   if (isDesktop && document.body.dataset.interfaceMode === 'basic') {
-    for (const key of ['nickname', 'style', 'roomNotes', 'minIntervalSec', 'sendLimit', 'countdownSec', 'maxLength']) {
+    for (const key of ['nickname', 'style', 'roomNotes', 'minIntervalSec', 'sendLimit', 'sessionMinutes', 'countdownSec', 'maxLength']) {
       settings[key] = savedSettings[key];
     }
   }
@@ -201,8 +203,11 @@ function updateModeDescription() {
 
 function sendSummary() {
   const sent = `已发送 ${Math.max(0, Number(state.sentCount) || 0)} 条`;
-  if (!state.sendLimit || !['listening', 'paused'].includes(state.status)) return sent;
-  return sent + ' · 剩余 ' + Math.max(0, state.sendLimit - state.sendAttempts) + ' 次';
+  if (state.status === 'idle' && state.timedOut) return sent + ' · 已定时结束';
+  if (!['listening', 'paused'].includes(state.status)) return sent;
+  const count = state.sendLimit ? ' · 剩余 ' + Math.max(0, state.sendLimit - state.sendAttempts) + ' 次' : '';
+  const left = Math.max(0, Math.ceil((state.deadline - Date.now())/60000));
+  return sent + count + (state.deadline ? ' · ' + left + ' 分钟后结束' : '');
 }
 
 function renderControls() {
@@ -239,7 +244,7 @@ function renderControls() {
     status: state.status, room: state.room, mode: state.mode, error: state.error || state.pausedReason,
     reconnectable: state.status === 'paused' && Boolean(state.recoveryId) && !capped,
     waitingForVoice: state.status === 'listening' && state.waitingForVoice ? state.activity : '',
-    singing: state.singing, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(cannotInterrupt || settingsBusy), action: actionBusy,
+    singing: state.singing, timedOut: state.timedOut, sentCount: state.sentCount || 0, sendSummary: sendSummary(), loaded: settingsLoaded, busy: Boolean(cannotInterrupt || settingsBusy), action: actionBusy,
     hasChatKey: Boolean(savedSettings.chat.apiKey), hasSpeechKey: Boolean(savedSettings.transcription.apiKey),
   });
 }

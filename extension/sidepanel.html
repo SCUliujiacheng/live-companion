@@ -104,6 +104,10 @@
             <span class="unit-input"><input id="send-limit" name="send-limit" type="number" value="0" min="0" max="999" step="1" required aria-describedby="send-limit-hint"><span>次</span></span>
             <span class="field-help" id="send-limit-hint">填 0 不限次数。自动接话和手动确认都计入，发出请求后即使未确认也算一次。达到上限后暂停，结束并重新开始才会重置。</span>
           </label>
+          <label class="field">定时结束陪聊
+            <span class="unit-input"><input id="session-minutes" name="session-minutes" type="number" value="0" min="0" max="1440" step="1" required aria-describedby="session-minutes-hint"><span>分钟</span></span>
+            <span class="field-help" id="session-minutes-hint">0 表示不定时。开始监听后计时，暂停和断线也计入。到时关闭监听，取消待发回复。</span>
+          </label>
         </section>
 
         <section class="key-storage"><label><input id="remember-keys" name="remember-keys" type="checkbox"><span><strong>在这台电脑上记住 API Key</strong><small>默认仅在本次浏览器会话中保留密钥。</small></span></label><p>本机保存未加密，公用电脑请勿勾选。</p></section>

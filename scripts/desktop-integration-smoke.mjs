@@ -106,6 +106,7 @@ try{
   await selectCommittedAIMode(ui,'api');
   for(const kind of ['chat','transcription']){await ui.locator(`#${kind}-base-url`).fill(base);await ui.locator(`#${kind}-api-key`).fill('test-only-fake-key');await ui.locator(`#${kind}-model`).fill(`test-${kind}`);}
   await ui.locator('#nickname').fill('测试观众');
+  if(process.env.LIVE_TEST_TIMER==='1')await ui.locator('#session-minutes').fill('1');
   await ui.locator('#save-settings').click();await ui.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('设置已保存'));
   await ui.locator('#test-chat').click();await ui.waitForFunction(()=>document.querySelector('#chat-test-result').textContent.includes('连接测试通过'));
   await ui.locator('#test-transcription').click();await ui.waitForFunction(()=>document.querySelector('#transcription-test-result').textContent.includes('未测试实际音频转写'));
@@ -124,7 +125,15 @@ try{
   await ui.waitForFunction(()=>document.querySelector('#sent-count').textContent.includes('1 条'));
   assert.deepEqual(await roomEval('sent'),['最近想找部轻松的电影看']);
   await ui.locator('#pause-button').click();await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='已暂停');
-  await ui.locator('#stop-button').click();await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  if(process.env.LIVE_TEST_TIMER==='1'){
+    const sent=await roomEval('sent.length');
+    await ui.waitForFunction(()=>document.querySelector('#sent-count').textContent.includes('已定时结束'),undefined,{timeout:72000});
+    await ui.waitForFunction(()=>window.__smokeTrack.readyState==='ended');
+    assert.equal(await roomEval('sent.length'),sent);
+    console.log('PASS timed stop from pause released the audio track without an extra send');
+  }else{
+    await ui.locator('#stop-button').click();await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  }
   // Exercise the automatic path with real countdown timing and the same native
   // audio/HTTP/page adapter pipeline. This still only posts into the fixture.
   stage='automatic-send';

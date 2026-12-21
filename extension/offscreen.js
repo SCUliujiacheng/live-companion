@@ -15,7 +15,7 @@ function stop(){
   previous?.stop();
 }
 async function segment(blob,metadata={}){
-  if(!engine||engine.state.status!=='listening'||engine.state.singing)return;
+  if(!engine||engine.checkDeadline()||engine.state.status!=='listening'||engine.state.singing)return;
   if(!Number.isFinite(metadata.at)||metadata.at<audioAfter||Date.now()-metadata.at>=20_000||metadata.at>Date.now()+1000)return;
   // Retain at most the newest segment while a request is in flight.
   if(audioAbort){queued={blob,metadata};return;}
@@ -48,7 +48,15 @@ async function start(message){
   engine=new CompanionEngine({settings,policy:new ConversationPolicy(settings),generate:generateReply,
     send:(text,meta)=>dispatch({type:'send',text,...meta}),
     onLimit:()=>{if(id===sessionId)clearAudio();},
-    emit:state=>dispatch({type:'state',sessionId:id,state}).catch(()=>{})});
+    onDeadline:()=>{
+      if(id!==sessionId)return;
+      // Release capture locally even if the service worker is currently asleep.
+      stop();
+      dispatch({type:'deadline',sessionId:id}).catch(()=>{});
+    },
+    emit:state=>{
+      if(id===sessionId&&state.status!=='idle')dispatch({type:'state',sessionId:id,state}).catch(()=>{});
+    }});
   const current=()=>sessionId===id&&!captureFailed;
   const disconnected=error=>{
     if(!current())return;
@@ -65,7 +73,7 @@ async function start(message){
     if(!current()){opened.stop();throw new Error('声音连接已取消');}
     capture=opened;
     engine.start({sessionId,room:message.room,mode:message.mode,budget:message.budget});
-    timer=setInterval(()=>{if(engine){void engine.tick();engine.publish();}},1000);
+    timer=setInterval(()=>{if(engine){void engine.tick();engine?.publish();}},1000);
     return {ok:true};
   }catch(error){if(sessionId===id)stop();throw error;}
 }

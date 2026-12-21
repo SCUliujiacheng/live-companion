@@ -174,6 +174,21 @@ async function offscreenHarness(t) {
   return {invoke,start,states};
 }
 
+test('offscreen closes the track on deadline while paused and informs the worker once',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:100_000});
+  const audio=fakeAudio(t);
+  const {invoke,states}=await offscreenHarness(t);
+  assert.equal((await invoke('start',{sessionId:'timer',settings:{sessionMinutes:1},streamId:'mock-tab',room:{roomId:'22'}})).ok,true);
+  await invoke('pause');
+  for(let i=0;i<65;i++){
+    if(i<60)audio.port.onmessage({data:{type:'pcm',samples:new Float32Array(2048),at:i}});
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(audio.stoppedTracks,1);
+  assert.equal(states.filter(m=>m.type==='deadline'&&m.sessionId==='timer').length,1);
+  assert.equal((await invoke('resume')).ok,false);
+});
+
 test('offscreen signals loss of the actual audio track and rejects ordinary resume',async t=>{
   const audio=fakeAudio(t);
   const {invoke,start,states}=await offscreenHarness(t);
