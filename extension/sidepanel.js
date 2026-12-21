@@ -66,6 +66,7 @@ function fillSettings(settings) {
   }
   $('style').value = style;
   $('room-notes').value = savedSettings.roomNotes;
+  $('avoid-topics').value = savedSettings.avoidTopics || '';
   $('min-interval').value = savedSettings.minIntervalSec;
   $('send-limit').value = savedSettings.sendLimit;
   $('session-minutes').value = savedSettings.sessionMinutes;
@@ -78,6 +79,7 @@ function collectSettings() {
   const settings = {
     nickname: $('nickname').value.trim(), style: $('style').value,
     roomNotes: $('room-notes').value.trim(), minIntervalSec: Number($('min-interval').value),
+    avoidTopics: $('avoid-topics').value.trim(),
     sendLimit: Number($('send-limit').value),
     sessionMinutes: Number($('session-minutes').value),
     countdownSec: Number($('countdown').value), maxLength: Number($('max-length').value),
@@ -92,7 +94,7 @@ function collectSettings() {
   }
   if (usesAccountAI()) settings.rememberKeys = savedSettings.rememberKeys;
   if (isDesktop && document.body.dataset.interfaceMode === 'basic') {
-    for (const key of ['nickname', 'style', 'roomNotes', 'minIntervalSec', 'sendLimit', 'sessionMinutes', 'countdownSec', 'maxLength']) {
+    for (const key of ['nickname', 'style', 'roomNotes', 'avoidTopics', 'minIntervalSec', 'sendLimit', 'sessionMinutes', 'countdownSec', 'maxLength']) {
       settings[key] = savedSettings[key];
     }
   }

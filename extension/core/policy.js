@@ -1,4 +1,4 @@
-import { normalizeSettings } from './settings.js';
+import { normalizeSettings, topicFilter } from './settings.js';
 
 const CONTEXT_MS = 120_000;
 const FRESH_MS = 15_000;
@@ -42,6 +42,7 @@ function repeatsDetail(left, right) {
 export class ConversationPolicy {
   constructor(settings = {}) {
     this.settings = normalizeSettings(settings);
+    this.avoids = topicFilter(this.settings.avoidTopics);
     this.events = [];
     this.sent = [];
     this.replies = [];
@@ -131,6 +132,9 @@ export class ConversationPolicy {
     if (typeof candidate.confidence !== 'number' || !Number.isFinite(candidate.confidence) || candidate.confidence < 0.65) return { ok: false, reason: '接话把握不足' };
     if (candidate.respondsToSelf !== false) return { ok: false, reason: '避免回应自己的弹幕或主播念弹幕' };
     const text = clean(candidate.text);
+    if ([text, candidate.reason, candidate.point].some(this.avoids)) {
+      return { ok: false, reason: '已按本机避开话题设置跳过这条回复' };
+    }
     if (!text || [...text].length > this.settings.maxLength) return { ok: false, reason: '回复为空或超过字数上限' };
     if (/https?:\/\/|www\./i.test(text)) return { ok: false, reason: '自动回复不发送链接' };
     if (this.sent.some(sent => now - sent.at <= DUPLICATE_MS && similar(sent.text, text))) return { ok: false, reason: '这句话刚刚说过，避免复读' };

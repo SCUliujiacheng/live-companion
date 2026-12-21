@@ -83,6 +83,17 @@ export class CompanionEngine {
     const now=this.now();
     this.checkSpeechGap(now);
     for(const event of events){
+      if(this.policy.avoids(event?.text)||this.policy.avoids(event?.user)){
+        // A chat message alone cannot silence the whole room. A switch in
+        // the broadcaster's speech must also invalidate pending/in-flight work.
+        if(event?.kind==='speech'){
+          this.invalidate(undefined,0);
+          this.policy.resetContext();
+          this.resetSpeech();
+          this.state.activity='已避开本段话题，等待新的主播语音';
+        }
+        continue;
+      }
       // Keep chat visible in the panel, without forwarding a silent room's
       // backlog when the broadcaster finally returns.
       if(this.state.waitingForVoice && event?.kind==='speech')this.policy.resetContext();
@@ -150,7 +161,8 @@ export class CompanionEngine {
         this.log(`候选：${decision.text}`);
       }else{
         this.topic=null;this.state.activity='继续听，暂不插话';
-        this.log(candidate.action==='wait'&&candidate.reason?candidate.reason:decision.reason);
+        this.log(candidate.action==='wait' && candidate.reason && !this.policy.avoids(candidate.reason)
+          ? candidate.reason : decision.reason);
       }
     }catch(error){
       if(epoch===this.epoch&&!controller.signal.aborted){this.state.error=error.message;this.pause('AI 请求失败，已暂停接话');this.log(error.message,'error');}

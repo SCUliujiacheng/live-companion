@@ -21,6 +21,7 @@ const server=createServer(async(req,res)=>{
   else if(req.url.endsWith('/models'))res.end(JSON.stringify({data:[{id:'test-transcription'}]}));
   else if(req.url.endsWith('/chat/completions')){
     const request=JSON.parse(body);
+    assert.doesNotMatch(body.toString('utf8'),/本机跳过|屏蔽测试|禁止外传|测试屏蔽词/);
     const userMessage=request.messages.find(message=>message.role==='user');
     const isTest=request.messages.length===1&&userMessage?.content==='Reply only OK.';
     let source;
@@ -106,6 +107,7 @@ try{
   await selectCommittedAIMode(ui,'api');
   for(const kind of ['chat','transcription']){await ui.locator(`#${kind}-base-url`).fill(base);await ui.locator(`#${kind}-api-key`).fill('test-only-fake-key');await ui.locator(`#${kind}-model`).fill(`test-${kind}`);}
   await ui.locator('#nickname').fill('测试观众');
+  await ui.locator('#avoid-topics').fill('本机跳过\n测试屏蔽词');
   if(process.env.LIVE_TEST_TIMER==='1')await ui.locator('#session-minutes').fill('1');
   await ui.locator('#save-settings').click();await ui.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('设置已保存'));
   await ui.locator('#test-chat').click();await ui.waitForFunction(()=>document.querySelector('#chat-test-result').textContent.includes('连接测试通过'));
@@ -116,7 +118,7 @@ try{
   await ui.locator('#start-button').click();
   await ui.waitForFunction(()=>['陪聊中','需要处理'].includes(document.querySelector('#status-label').textContent));
   assert.equal(await ui.locator('#status-label').textContent(),'陪聊中',await ui.locator('#feedback').textContent());
-  await roomEval(`addChat("观众A",${JSON.stringify(viewerText)}); true`);
+  await roomEval(`addChat("屏蔽测试","本机 跳过，禁止外传");addChat("观众A",${JSON.stringify(viewerText)}); true`);
   await waitForPendingCandidate(ui,{mode:'review'});
   assert.ok(requests.some(request=>request.path.endsWith('/audio/transcriptions')&&request.bytes>1000),'real captured WAV reached fake transcription endpoint');
   assert.ok(receivedJointContext,'a single generation request included the streamer transcript and the new viewer message');

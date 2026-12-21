@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   nickname: '',
   style: '轻松自然，短句接梗',
   roomNotes: '',
+  avoidTopics: '',
   minIntervalSec: 45,
   sendLimit: 0,
   sessionMinutes: 0,
@@ -41,14 +42,34 @@ function providerSettings(input, defaults) {
   };
 }
 
+// Match one literal phrase per line, independent of spacing, casing and
+// punctuation. Never use these preferences as a regular expression or prompt.
+const comparableTopic = value => typeof value === 'string'
+  ? value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{S}]/gu, '') : '';
+
+export function topicFilter(value) {
+  const list = String(value ?? '').trim();
+  if (list.length > 2000) throw new Error('避开话题最多 2000 个字符，请缩短后保存。');
+  const phrases = [...new Set(list.split(/[\r\n]+/).map(s=>s.trim()).filter(Boolean).map(comparableTopic))];
+  if (phrases.includes('')) throw new Error('避开话题中有一行只有标点，请检查后保存。');
+  return text => {
+    if (!phrases.length || !text) return false;
+    const key = comparableTopic(text);
+    return phrases.some(phrase => key.includes(phrase));
+  };
+}
+
 export function normalizeSettings(input = {}) {
   input = input && typeof input === 'object' ? input : {};
+  const avoidTopics = typeof input.avoidTopics === 'string' ? input.avoidTopics.trim() : '';
+  topicFilter(avoidTopics);
   return {
     chat: providerSettings(input.chat, DEFAULT_SETTINGS.chat),
     transcription: providerSettings(input.transcription, DEFAULT_SETTINGS.transcription),
     nickname: string(input.nickname, '', 80),
     style: string(input.style, DEFAULT_SETTINGS.style, 500) || DEFAULT_SETTINGS.style,
     roomNotes: string(input.roomNotes, '', 4000),
+    avoidTopics,
     minIntervalSec: bounded(input.minIntervalSec, 45, 15, 600),
     sendLimit: bounded(input.sendLimit, 0, 0, 999),
     sessionMinutes: bounded(input.sessionMinutes, 0, 0, 1440),

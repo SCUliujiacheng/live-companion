@@ -1,4 +1,4 @@
-import { endpoint, normalizeSettings } from './settings.js';
+import { endpoint, normalizeSettings, topicFilter } from './settings.js';
 import { hasSpeechContent } from './topic.js';
 
 const CHAT_TIMEOUT_MS = 25_000;
@@ -104,16 +104,20 @@ function currentSources(events) {
 }
 
 export function prepareReply(settings, events, { roomTitle, recentReplies = [] } = {}) {
-  const { nickname, style, roomNotes, maxLength } = settings;
+  const { maxLength } = settings;
+  const avoid = topicFilter(settings.avoidTopics);
+  const [nickname, style, roomNotes] = [settings.nickname, settings.style, settings.roomNotes]
+    .map(text => avoid(text) ? '' : text);
   const title = typeof roomTitle === 'string' ? roomTitle.trim().slice(0, 200) : '';
-  const selected = recentEvents(events).map((event, index) => ({ ...event, ref: index + 1 }));
+  const selected = recentEvents(events).filter(event => !avoid(event.text) && !avoid(event.user))
+    .map((event, index) => ({ ...event, ref: index + 1 }));
   const sources = currentSources(selected);
-  const history = recentReplies.slice(-12).map(({ text, point, status }) => ({
+  const history = recentReplies.slice(-12).filter(r=>!avoid(r.text) && !avoid(r.point)).map(({ text, point, status }) => ({
     text: String(text ?? '').slice(0, 80), point: String(point ?? '').slice(0, 80), status: status === 'sent' ? 'sent' : 'offered',
   }));
   const messages = [
     { role: 'system', content: `${SYSTEM_PROMPT}\n弹幕最多 ${maxLength} 个字符。` },
-    { role: 'user', content: JSON.stringify({ roomTitle: title || undefined, nickname, style, roomNotes, events: selected, currentSources: sources, recentReplies: history }) },
+    { role: 'user', content: JSON.stringify({ roomTitle: (avoid(title) ? '' : title) || undefined, nickname, style, roomNotes, events: selected, currentSources: sources, recentReplies: history }) },
   ];
   return { messages, sources };
 }

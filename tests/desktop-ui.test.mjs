@@ -245,6 +245,7 @@ test('saving AI setup from ordinary mode preserves saved professional tuning eve
   const {browser,page}=await openDesktop();
   try{
     await page.locator('#room-notes').fill('主播喜欢甜食');
+    await page.locator('#avoid-topics').fill('公司名称\n私人地址');
     await page.locator('#min-interval').fill('75');
     await page.locator('#send-limit').fill('7');
     await page.locator('#session-minutes').fill('45');
@@ -260,6 +261,7 @@ test('saving AI setup from ordinary mode preserves saved professional tuning eve
     await page.waitForFunction(()=>window.__desktopTest.saved?.chat?.apiKey==='test-only');
     const saved=await page.evaluate(()=>window.__desktopTest.saved);
     assert.equal(saved.roomNotes,'主播喜欢甜食');
+    assert.equal(saved.avoidTopics,'公司名称\n私人地址');
     assert.equal(saved.minIntervalSec,75);
     assert.equal(saved.sendLimit,7);
     assert.equal(saved.sessionMinutes,45);
