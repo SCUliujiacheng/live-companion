@@ -29,6 +29,68 @@ async function voice(h){await h.controller.onSegment(new Blob(['wav'],{type:'aud
 
 const timed={loadSettings:async()=>normalizeSettings({sessionMinutes:1}),validateProviders:async()=>{}};
 
+test('lock and sleep independently block starts and invalidate auto candidates and stale UI requests',async t=>{
+  const h=await started(t,{},'auto'),c=h.controller;
+  await voice(h);assert(c.state.pending);
+  const original=c.sessionId, candidateId=c.state.pending.id;
+  const closed=c.powerEvent('lock-screen');
+  assert.equal(c.sessionId,null);assert.equal(c.state.pending,null);
+  assert(h.calls.some(item=>item.type==='cancel-send'&&item.sessionId===original));
+  assert(h.calls.some(item=>item.type==='detach'&&item.sessionId===original));
+  assert(h.calls.some(item=>item.type==='capture-stop'));
+  await closed;await c.powerEvent('suspend');await c.powerEvent('resume');
+  const start=epoch=>c.command('start',{mode:'auto',powerEpoch:epoch});
+  assert.equal((await start(c.state.power.epoch)).ok,false);
+  await c.powerEvent('unlock-screen');h.advance(12000);await c.tick();
+  assert(!h.calls.some(item=>item.type==='send'));assert.equal(c.state.status,'idle');
+  assert.equal((await start(0)).ok,false);
+  assert.equal((await c.command('send-now',{candidateId})).ok,false);
+  assert.equal((await c.command('resume')).ok,false);
+  assert.equal((await start(c.state.power.epoch)).ok,true);
+  assert.notEqual(c.sessionId,original);assert.equal(c.state.mode,'review');
+  await voice(h);h.advance(9000);await c.tick();assert(!h.calls.some(item=>item.type==='send'));
+  await c.command('stop');assert((await start(c.state.power.epoch)).ok);assert.equal(c.state.mode,'auto');
+});
+
+test('interruptions during provider validation, room attach or pending capture never start after wake',async t=>{
+  for(const step of ['validation','attach','capture']){
+    const wait=deferred();let stops=0;
+    const h=harness({validateProviders:()=>step==='validation'?wait.promise:undefined,
+      roomCommand:async type=>step==='attach'&&type==='attach'?wait.promise:{ok:true},
+      captureStart:()=>wait.promise,captureStop:()=>{stops++;return {ok:true};}});
+    const c=h.controller;t.after(()=>c.command('stop'));await c.setRoom({roomId:'123'});
+    const opening=c.command('start',{mode:'auto'});await flush();assert(c.starting);
+    const closing=c.powerEvent('suspend');const waking=c.powerEvent('resume');
+    wait.resolve({ok:true});await Promise.all([closing,waking]);
+    assert.equal((await opening).ok,false);assert.equal(c.sessionId,null);assert(!c.engine);
+    assert.equal(c.state.status,'idle');assert(c.state.power.review);
+    assert.equal(stops,step==='capture'?2:1);
+  }
+});
+
+test('interruption while reconnect is closing does not create another capture',async t=>{
+  const close=deferred(),h=await started(t,{captureStop:()=>close.promise}),c=h.controller;
+  c.onCaptureEnded('断开',c.sessionId);
+  const reconnect=c.command('reconnect',{recoveryId:c.state.recoveryId});
+  const lock=c.powerEvent('lock-screen');close.resolve({ok:true});await lock;
+  assert.equal((await reconnect).ok,false);await c.powerEvent('unlock-screen');
+  assert.equal(h.calls.filter(item=>item.type==='capture-start').length,1);
+  assert.equal(c.sessionId,null);assert(c.state.power.review);
+});
+
+test('a resume without a preceding suspend cancels transcription, queued segments and late generated replies',async t=>{
+  for(const stage of ['speech','chat']){
+    const wait=deferred();let signal,segments=0;
+    const h=await started(t,{transcribe:async(_s,_b,options)=>{segments++;if(stage==='speech'){signal=options.signal;return wait.promise;}return '我都是攒两顿的碗一起洗';},
+      generate:async(...args)=>{signal=args.find(x=>x?.signal)?.signal;return wait.promise;}},'auto');
+    const c=h.controller;const audio=c.onSegment(new Blob(['wav']),{at:h.time()});await flush();
+    if(stage==='speech')await c.onSegment(new Blob(['queued']),{at:h.time()});
+    await c.powerEvent('resume');assert(signal?.aborted);wait.resolve(stage==='chat'?candidate:'迟到语音');
+    await audio;await flush();assert.equal(segments,1);assert.equal(c.state.pending,null);
+    assert(!h.calls.some(item=>item.type==='send'));assert.equal(c.sessionId,null);
+  }
+});
+
 test('wall deadline disarms a pending send and closes capture even after a long pause',async t=>{
   const h=await started(t,timed);
   await voice(h);
@@ -413,6 +475,30 @@ test('review mode counts the attempt even if the acknowledgement is lost',async 
   assert.equal(h.controller.state.error,'未确认');
   assert.match((await h.controller.command('resume')).error,/上限/);
   assert.match((await h.controller.command('send-now',{candidateId:h.controller.state.pending?.id})).error,/上限/);
+});
+
+test('sleep severs an in-flight send: a delayed acknowledgement cannot mutate the manual restart',async t=>{
+  const pending=deferred();
+  const h=await started(t,{roomCommand:async type=>type==='send'?pending.promise:{ok:true}});
+  const c=h.controller;
+  await voice(h);const sending=c.command('send-now',{candidateId:c.state.pending.id});
+  await c.powerEvent('suspend');await c.powerEvent('resume');
+  assert((await c.command('start',{powerEpoch:c.state.power.epoch,mode:'auto'})).ok);
+  const nextSession=c.sessionId;
+  pending.resolve({ok:true});assert.equal((await sending).ok,false);
+  assert.equal(c.sessionId,nextSession);assert.equal(c.state.sentCount,0);
+  assert.equal(c.state.status,'listening');assert.equal(c.state.mode,'review');
+});
+
+test('an unconfirmed capture shutdown must be retried before a manual restart',async t=>{
+  let blocked=true;
+  const h=await started(t,{captureStop:async()=>({ok:!blocked})});
+  const c=h.controller;
+  assert.equal((await c.powerEvent('suspend')).ok,false);await c.powerEvent('resume');
+  const payload={powerEpoch:c.state.power.epoch,mode:'auto'};
+  assert.match((await c.command('start',payload)).error,/关闭未确认/);
+  blocked=false;assert((await c.command('stop')).ok);
+  assert((await c.command('start',payload)).ok);assert.equal(c.state.mode,'review');
 });
 
 test('pause and late acknowledgement cannot reopen a spent session',async t=>{

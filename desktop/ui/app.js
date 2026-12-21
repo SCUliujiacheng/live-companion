@@ -17,7 +17,25 @@ let aiBusy = '';
 let sessionActive = false;
 let panelState;
 let panelControls;
+let power = {epoch: 0, locked: false, suspended: false, review: false};
 const interfaceModeKey = 'live-companion.interface-mode';
+
+function syncPower(state) {
+  if (!state?.power || state.power.epoch < power.epoch) return;
+  power = state.power;
+  const banner = $('power-notice');
+  const blocked = power.locked || power.suspended;
+  banner.hidden = !power.review && !blocked;
+  banner.querySelector('p').textContent = blocked
+    ? '电脑已锁屏或休眠，暂停使用陪聊。解锁后请重新核对直播间和登录账号。'
+    : power.review ? power.reason + '已结束本次陪聊。请核对直播间和登录账号，手动重新开始。首次只用「我来确认」。' : '';
+  const manual = document.querySelector('input[name="mode"][value="review"]');
+  document.querySelector('input[name="mode"][value="auto"]').disabled = power.review;
+  if (power.review && !manual.checked) {
+    manual.checked = true;
+    manual.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+}
 
 function setInterfaceMode(mode, remember = true) {
   document.body.dataset.interfaceMode = mode;
@@ -32,6 +50,7 @@ function setInterfaceMode(mode, remember = true) {
 // Derive the primary action from the same session and saved AI configuration used by the professional view.
 function basicStep() {
   const panel = panelState;
+  if (power.locked || power.suspended) return {label: '等待解锁', title: '陪聊未运行', hint: '解锁或唤醒后不会自动开始。'};
   if (!panel?.loaded || (!aiLoaded && aiBusy)) return { label: '正在准备…', hint: '正在读取连接设置。' };
   if (!aiLoaded) return { label: '重新读取 AI 连接', hint: '暂时无法读取 AI 设置，请重试。', action: 'retry' };
   if (panel.action === 'start') return { label: '正在开始…', title: '正在连接直播间', hint: '正在准备 AI 和直播声音。' };
@@ -62,6 +81,7 @@ function basicStep() {
   if (!cloudSpeech && (!aiState.speech.cached || aiState.speech.status === 'error') && aiState.speech.status !== 'ready') {
     return { label: aiState.speech.cached ? '重新加载识音模型' : '下载识音模型', hint: aiState.speech.cached ? '本地识音加载失败，可以重试。' : '首次使用需下载约 80 MB，之后可直接开始陪聊。', action: 'prepare' };
   }
+  if (power.review) return {label: '进入专业模式核对', title: '本次陪聊已结束', hint: '先核对房间和账号，再点击「开始陪聊」。每条回复由你确认后发送。', action: 'review'};
   return { label: '开始自动陪聊', hint: '根据主播的声音和新弹幕，用你的 B 站账号自动发言。', action: 'start' };
 }
 
@@ -330,7 +350,9 @@ if (hasDesktop) {
         if (['start','reconnect','resume'].includes(type) && (roomInputDirty || toolbarBusy || roomStatus.loading)) {
           return Promise.resolve({ ok: false, error: '请先打开并确认直播间，或在地址栏按 Esc 恢复当前地址。' });
         }
+        if (power.epoch && ['start','reconnect','resume','send-now'].includes(type)) payload.powerEpoch = power.epoch;
         return Promise.resolve(desktop.command(type, payload)).then(result => {
+          syncPower(result?.state);
           if (result?.state) { sessionActive = ['starting', 'listening', 'paused'].includes(result.state.status); renderAI(); }
           return result;
         });
@@ -344,6 +366,7 @@ if (hasDesktop) {
     permissions: { request: async () => true },
   };
   const unstate = desktop.onState(state => {
+    syncPower(state);
     sessionActive = ['starting', 'listening', 'paused'].includes(state?.status);
     renderAI();
     for (const listener of stateListeners) listener({ target: 'panel', type: 'state', state }, { id: 'desktop' });
@@ -462,6 +485,7 @@ $('basic-action').addEventListener('click', () => {
     case 'settings': openBasicSettings(); break;
     case 'prepare': openBasicSettings(); void aiCommand('local-speech-prepare'); break;
     case 'start': panelControls.startAuto(); break;
+    case 'review': setInterfaceMode('pro', false); break;
     case 'stop': void panelControls.stop(); break;
   }
 });

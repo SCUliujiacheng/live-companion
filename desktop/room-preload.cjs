@@ -20,6 +20,23 @@ function desktopRoomSend(channel, message) {
   try { ipcRenderer.send(channel, message); } catch { /* Navigation or app shutdown: main owns request timeout. */ }
 }
 
+// After waiting for the composer, obtain a fresh decision from main. A missing
+// handler, a suspended process or a late affirmative answer is never a permit.
+async function desktopRoomCanClick({sessionId, messageId}) {
+  if (!desktopRoomAlive || !desktopRoomId() || !sessionId || !messageId) return false;
+  const started = Date.now();
+  let timer;
+  try {
+    const allowed = await Promise.race([
+      ipcRenderer.invoke('room-allow-click', {sessionId, messageId}),
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), 350); }),
+    ]);
+    const elapsed = Date.now() - started;
+    return allowed === true && elapsed >= 0 && elapsed < 350 && desktopRoomAlive && !!desktopRoomId();
+  } catch { return false; }
+  finally { clearTimeout(timer); }
+}
+
 const chrome = {
   runtime: {
     id: 'desktop-room',

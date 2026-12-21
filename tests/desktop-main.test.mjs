@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {join,resolve,relative,isAbsolute} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import vm from 'node:vm';
+import {EventEmitter} from 'node:events';
 import {createCapturePermissionGate} from '../desktop/capture-permission.js';
 
 const UI='companion://app/desktop/ui/index.html';
@@ -27,6 +28,9 @@ async function fixture({failBoot=false,env={},argv=[]}={}){
   }
   class View{constructor({webPreferences}){this.webContents=new Contents(webPreferences.session);views.push(this);}setBounds(){}}
   class Controller{
+    power={locked:false,suspended:false};
+    interrupted=[];
+    async powerEvent(type){this.interrupted.push(type);}
     constructor(dependencies){this.dependencies=dependencies;this.sessionId='session-one';this.room={roomId:'123',title:'测试'};this.state={status:'listening',singing:false};controller=this;}
     setRoom(room){this.room=room;this.sessionId=null;return Promise.resolve({ok:true});}
     command(){return Promise.resolve({ok:true});}onRoomEvents(){}onSegment(){}onLevel(){}onActivity(){}onCaptureEnded(){}
@@ -34,6 +38,7 @@ async function fixture({failBoot=false,env={},argv=[]}={}){
   }
   const app={isPackaged:true,setName(){},setPath(name,value){this.paths??={};this.paths[name]=value;},requestSingleInstanceLock:()=>true,on(){},whenReady:()=>Promise.resolve(),getPath:()=>'/test-profile',getVersion:()=>'0.2.0',quit(){app.didQuit=true;}};
   const context=vm.createContext({
+    powerMonitor:new EventEmitter(),AbortController,
     app,BrowserWindow:Window,WebContentsView:View,DesktopController:Controller,createSettingsStore:()=>({}),
     createAIRouter:()=>({generate(){},transcribe(){},ensureReady(){},getState:async()=>({}),command:async()=>({ok:true}),close:async()=>{}}),
     createCapturePermissionGate,
@@ -51,6 +56,23 @@ async function fixture({failBoot=false,env={},argv=[]}={}){
   const finish=()=>vm.runInContext('for(const entry of roomPending.values())entry.finish({ok:false});for(const entry of capturePending.values())entry.finish({ok:false});',context);
   return {initialRoomURL,context,controller,windows,views,uiSession,handles,listeners,dialogs,sent,uiEvent,roomEvent,finish,app};
 }
+
+test('desktop interruption revokes the exact pending click and ignores other frames and messages',async t=>{
+  const f=await fixture();t.after(f.finish);
+  const permit=f.handles.get('room-allow-click');
+  const request={sessionId:'session-one',roomId:'123',messageId:'queued',expiresAt:Date.now()+5000};
+  assert.equal(permit(f.roomEvent(),request),false);
+  const pending=f.controller.dependencies.roomCommand('send',request);
+  assert.equal(permit(f.roomEvent(),request),true);
+  assert.equal(permit(f.uiEvent(),request),false);
+  assert.equal(permit(f.roomEvent(),{...request,messageId:'other'}),false);
+  const events=['lock-screen','suspend','resume','unlock-screen'];
+  for(const type of events){
+    f.context.powerMonitor.emit(type);
+    assert.equal(permit(f.roomEvent(),request),false);
+  }
+  assert.deepEqual(f.controller.interrupted,events);f.finish();await pending;
+});
 
 test('desktop main blocks room sends when the live URL or session no longer matches',async t=>{
   const f=await fixture();t.after(f.finish);const command=f.controller.dependencies.roomCommand;

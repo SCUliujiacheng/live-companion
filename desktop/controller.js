@@ -42,6 +42,8 @@ export class DesktopController {
     this.settings=normalizeSettings(DEFAULT_SETTINGS);this.room=null;this.state=initialState(null);
     this.session=null;this.engine=null;this.starting=false;this.stopping=null;this.settingsBusy=false;
     this.lifecycle=0;this.sendEpoch=0;this.roomVersion=0;this.timer=null;this.captureStarting=null;
+    this.power={epoch:0,locked:false,suspended:false,review:false,reason:''};
+    this.captureStopFailed=false;
     this.audioEpoch=0;this.audioAfter=0;this.audioRequest=null;this.queued=null;this.audioErrors=0;this.captureFailed=false;
     this.ready=call(loadSettings).then(value=>{this.settings=normalizeSettings(value);}).catch(error=>{this.loadError=this.safeError(error,'无法读取 API 设置');});
   }
@@ -55,7 +57,8 @@ export class DesktopController {
   publish(state=this.state){
     // Sanitize nested display strings, including injected transport error text.
     const scrub=value=>typeof value==='string'?this.safeError(value):Array.isArray(value)?value.map(scrub):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,scrub(item)])):value;
-    this.state=scrub(state);
+    const power={...this.power};
+    this.state=scrub({...state,power});
     try{Promise.resolve(this.emit(structuredClone(this.state))).catch(()=>{});}catch{/* A closed renderer cannot revive or break a session. */}
   }
   validSession(id){return !!this.session&&(!id||id===this.session.id);}
@@ -65,6 +68,25 @@ export class DesktopController {
   cancelPage(){
     this.sendEpoch++;
     return this.session?call(this.roomCommand,'cancel-send',{sessionId:this.session.id}).catch(()=>({ok:false})):Promise.resolve({ok:true});
+  }
+
+  powerEvent(type){
+    if(!['lock-screen','unlock-screen','suspend','resume'].includes(type))return Promise.resolve();
+    // A resume/unlock can be the first notification delivered to a busy app.
+    // Neither clears the other lock, and none is permission to resume a send.
+    const power=this.power;
+    power.epoch++;
+    if(type==='suspend'||type==='resume')power.suspended=type==='suspend';
+    else power.locked=type==='lock-screen';
+    const active=!!(this.session||this.starting||this.stopping);
+    if(active){
+      if(!power.review)power.reason=type==='suspend'||type==='resume'?'电脑休眠':'系统锁屏';
+      power.review=true;
+    }
+    // stop() increments lifecycle even if a reconnect is awaiting the old stop.
+    const closing=active?this.stop():Promise.resolve();
+    this.publish();
+    return closing;
   }
 
   async setRoom(room){
@@ -90,6 +112,8 @@ export class DesktopController {
   }
 
   async start(payload={},budget){
+    if(this.power.locked||this.power.suspended)throw new Error('系统尚未解锁或唤醒，请稍后手动开始');
+    if(this.captureStopFailed)throw new Error('上次音频关闭未确认，请先从菜单结束陪聊或退出应用后重开');
     if(this.starting||this.stopping||this.session||this.settingsBusy)throw new Error('请等待当前操作结束，或先停止监听');
     if(payload.room){this.room=normalizeRoom(payload.room);this.roomVersion++;this.publish(initialState(this.room));}
     if(!this.room)throw new Error('请先选择 B站直播间');
@@ -120,7 +144,9 @@ export class DesktopController {
       ensureCurrent();
       if(this.captureFailed)throw new Error('直播声音已断开，请重新开始');
       if(!captureResult?.ok)throw new Error(this.safeError(captureResult?.error,'无法开始声音捕获'));
-      engine.start({sessionId:session.id,room,mode:payload.mode==='auto'?'auto':'review',budget});
+      const mode=payload.mode==='auto'&&!this.power.review?'auto':'review';
+      engine.start({sessionId:session.id,room,mode,budget});
+      if(this.power.review){this.power.review=false;this.power.reason='';this.publish();}
       this.timer=setInterval(()=>{void this.tick();},1000);this.timer.unref?.();
       return {ok:true};
     }catch(error){
@@ -154,6 +180,7 @@ export class DesktopController {
         try{const result=await this.captureStop();captureError=result?.ok===false?result.error||'无法关闭声音捕获':null;}
         catch(error){captureError=error;}
       }
+      this.captureStopFailed=!!captureError;
       if(captureError){const error=this.safeError(captureError,'无法关闭声音捕获');this.captureFailed=true;this.publish({...this.state,status:'error',error,activity:'音频关闭未确认，请检查播放页面或关闭应用'});return {ok:false,error};}
       return {ok:true};
     })();
@@ -226,6 +253,10 @@ export class DesktopController {
 
   async command(type,payload={}){
     try{
+      if(['start','resume','reconnect','send-now'].includes(type)&&this.power.epoch!==0&&
+          (this.power.locked||this.power.suspended||payload.powerEpoch!==this.power.epoch)){
+        throw new Error('锁屏或休眠后旧操作已取消，请在解锁后重新核对直播间并手动开始');
+      }
       switch(type){
         case 'get-state':{
           await this.ready;

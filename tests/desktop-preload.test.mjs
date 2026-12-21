@@ -3,20 +3,20 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-async function preload({ url = 'https://live.bilibili.com/12345', mainFrame = true } = {}) {
+async function preload({ url = 'https://live.bilibili.com/12345', mainFrame = true, invoke, now = Date.now } = {}) {
   const sent = [];
   const handlers = new Map();
   const location = new URL(url);
   const window = {};
   window.top = window;
   const sandbox = {
-    URL, Promise, Set, Map, Object, Date,
+    URL, Promise, Set, Map, Object, Date: {now}, setTimeout, clearTimeout,
     process: { isMainFrame: mainFrame }, location, window,
     document: { title: '测试直播间' },
     addEventListener() {},
     require(name) {
       assert.equal(name, 'electron');
-      return { ipcRenderer: { on(channel, handler) { handlers.set(channel, handler); }, send(channel, message) { sent.push({ channel, message: structuredClone(message) }); } } };
+      return { ipcRenderer: { invoke, on(channel, handler) { handlers.set(channel, handler); }, send(channel, message) { sent.push({ channel, message: structuredClone(message) }); } } };
     },
   };
   const context = vm.createContext(sandbox);
@@ -28,6 +28,23 @@ async function preload({ url = 'https://live.bilibili.com/12345', mainFrame = tr
   });`, context);
   return { sent, handlers, context, command(request) { handlers.get('room-command')?.({}, request); } };
 }
+
+test('desktop pre-click permission fails closed on missing, thrown, rejected, malformed, stalled and late IPC', async () => {
+  const permit=async(invoke,now)=>{
+    const fixture=await preload({invoke,now});
+    return vm.runInContext("desktopRoomCanClick({sessionId:'one',messageId:'two',text:'not-part-of-guard'})",fixture.context);
+  };
+  assert.equal(await permit(async(channel,body)=>{
+    assert.equal(channel,'room-allow-click');
+    assert.deepEqual(structuredClone(body),{sessionId:'one',messageId:'two'});return true;
+  }),true);
+  for(const invoke of [undefined,()=>{throw Error('closed');},async()=>{throw Error('rejected');},
+      async()=>false,async()=>({ok:true}),()=>new Promise(()=>{})]){
+    assert.equal(await permit(invoke),false);
+  }
+  let time=100;
+  assert.equal(await permit(async()=>{time+=351;return true;},()=>time),false);
+});
 
 test('desktop preload bridges allowed commands and async responses without exposing a page API', async () => {
   const fixture = await preload();

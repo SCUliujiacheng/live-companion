@@ -146,6 +146,49 @@ try{
   await ui.waitForFunction(()=>document.querySelector('#sent-count').textContent.includes('1 条'),undefined,{timeout:12000});
   assert.equal(await roomEval('sent.length'),2,'automatic countdown posted exactly one additional message');
   await ui.locator('#stop-button').click();await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  stage='lock-screen-during-countdown';
+  const power=type=>application.evaluate(({powerMonitor},event)=>powerMonitor.emit(event),type);
+  const stopped=async()=>{
+    await ui.waitForFunction(()=>window.__smokeTrack.readyState==='ended' &&
+      document.querySelector('#status-label').textContent==='未开始' && !document.querySelector('#power-notice').hidden);
+    assert.equal(await ui.locator('#candidate-text').textContent(),'');
+    assert.equal(await roomEval('sent.length'),2);
+  };
+  await ui.locator('#start-button').click();
+  await waitForPendingCandidate(ui,{mode:'auto'});
+  await power('lock-screen');await stopped();
+  await power('suspend');await power('resume');
+  assert.equal((await ui.evaluate(()=>window.desktopAPI.command('start',{mode:'auto'}))).ok,false);
+  await power('unlock-screen');
+  await ui.waitForFunction(()=>document.querySelector('#power-notice').textContent.includes('系统锁屏已结束'));
+  await ui.locator('#desktop-sidebar').evaluate(node=>{node.scrollTop=0;});
+  await captureScreenshot('desktop-interrupted.png');
+  await ui.locator('input[name="interface-mode"][value="basic"]').check();
+  await ui.locator('#basic-action-label').filter({hasText:'进入专业模式核对'}).waitFor();
+  await captureScreenshot('desktop-interrupted-basic.png');
+  await ui.locator('#basic-action').click();
+  assert.equal(await ui.locator('input[name="mode"][value="auto"]').isDisabled(),true);
+  assert.equal(await ui.locator('input[name="mode"][value="review"]').isChecked(),true);
+  await new Promise(resolve=>setTimeout(resolve,5800));await stopped();
+  stage='suspend-after-filling-before-click';
+  await ui.locator('#start-button').click();
+  await waitForPendingCandidate(ui,{mode:'review'});
+  await captureScreenshot('desktop-review-restart.png');
+  await roomEval(`document.querySelector('.chat-input').addEventListener('input',()=>{
+    document.querySelector('.send-btn-wrapper').setAttribute('aria-disabled','true');
+  },{once:true});true`);
+  await ui.locator('#send-now-button').click();
+  assert(await roomEval(`Boolean(document.querySelector('.chat-input').value)`));
+  await power('suspend');await stopped();
+  await power('resume');
+  await ui.waitForFunction(()=>document.querySelector('#power-notice').textContent.includes('电脑休眠已结束'));
+  await roomEval(`document.querySelector('.send-btn-wrapper').removeAttribute('aria-disabled');true`);
+  await new Promise(resolve=>setTimeout(resolve,1000));await stopped();
+  assert.equal(await roomEval(`document.querySelector('.chat-input').value`),'');
+  await ui.locator('#start-button').click();await waitForPendingCandidate(ui,{mode:'review'});
+  assert.equal(await roomEval('sent.length'),2);
+  await ui.locator('#stop-button').click();await ui.waitForFunction(()=>document.querySelector('#status-label').textContent==='未开始');
+  await ui.locator('input[name="mode"][value="auto"]').check();
   stage='disconnect-and-reconnect';
   await ui.locator('#start-button').click();
   await waitForPendingCandidate(ui,{mode:'auto'});
@@ -199,6 +242,8 @@ try{
   const results={ok:true,checks:['desktop bootstrap','event iframe discovery and standard room navigation','remote isolation','API settings and provider switching','local chat and transcription tests','real tab audio to WAV to HTTP','one model request with streamer speech and new viewer danmaku','model candidate','manual send and echo','automatic countdown and single send','pause pending reply without late post','room change cancels pending reply in both rooms','stop'],requests};
   results.checks.push('audio loss cancels the old candidate and reconnects only on request in review mode');
   results.checks.push('suspending a live audio context cancels a pending auto countdown and requires reconnection');
+  results.checks.push('simulated lock, suspend, resume and unlock abort auto countdown, end the track and require a manual review-mode restart');
+  results.checks.push('simulated suspend after filling a draft cancels the pre-click operation and leaves no stale composer text');
   await writeFile(join(root,'output/playwright/desktop-integration.json'),JSON.stringify(results,null,2));
   console.log(JSON.stringify(results,null,2));
 }catch(error){

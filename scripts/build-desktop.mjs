@@ -2,6 +2,15 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 const root=resolve(import.meta.dirname,'..');
 const parts=await Promise.all(['desktop/room-preload.cjs','extension/content.js'].map(path=>readFile(join(root,path),'utf8')));
+// Desktop-only hook. Run the original page/session/draft/deadline checks *after*
+// awaiting the main process. Refuse to build if the shared adapter moves the wait.
+const afterDelay='await new Promise(resolve => setTimeout(resolve, 80));';
+const adapter=parts[1];
+if(adapter.split(afterDelay).length!==2||adapter.split('ready.button.click();').length!==2||
+   adapter.indexOf(afterDelay)>adapter.indexOf('ready.button.click();')){
+  throw new Error('Review the desktop pre-click guard before packaging the updated room adapter');
+}
+parts[1]=adapter.replace(afterDelay,afterDelay+'\n        if (!finished && !await desktopRoomCanClick(message)) { operation.cancel(); break; }');
 await mkdir(join(root,'desktop/generated'),{recursive:true});
 await writeFile(join(root,'desktop/generated/room-preload.cjs'),parts.join('\n'),'utf8');
 // ICO can contain PNG frames directly. Preserve the shared app artwork without

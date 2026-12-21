@@ -1,4 +1,4 @@
-import {app,BrowserWindow,WebContentsView,ipcMain,protocol,net,session,safeStorage,shell,powerSaveBlocker,Menu,dialog} from 'electron';
+import {app,BrowserWindow,WebContentsView,ipcMain,protocol,net,session,safeStorage,shell,powerSaveBlocker,powerMonitor,Menu,dialog} from 'electron';
 import {readFile} from 'node:fs/promises';
 import {join,resolve,relative,isAbsolute} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -14,6 +14,7 @@ const PUBLIC_LINKS=new Set(['github.com','platform.openai.com','developers.opena
 let win,liveView,controller,roomSession,aiRouter,powerBlock=null,closing=false;
 const AI_COMMANDS=new Set(['ai-get-state','ai-set-mode','chatgpt-sign-in','chatgpt-cancel-sign-in','chatgpt-sign-out','chatgpt-select-account','chatgpt-select-model','chatgpt-test','chatgpt-usage','local-speech-prepare']);
 const roomPending=new Map(),capturePending=new Map();
+let sendPermit=null,attaching=null;
 let captureSession=null,roomState={url:'',title:'',loading:false,loggedIn:null};
 protocol.registerSchemesAsPrivileged([{scheme:'companion',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true,stream:true}}]);
 app.setName('直播搭子');
@@ -79,9 +80,9 @@ function rpc(map,target,channel,message,timeout=12000){
     catch{map.get(requestId)?.finish({ok:false,error:'页面连接已结束，请重新打开直播间'});}
   });
 }
-async function bilibiliData(url,credentials){
+async function bilibiliData(url,credentials,signal){
   try{
-    const response=await roomSession.fetch(url,{credentials,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)});
+    const response=await roomSession.fetch(url,{credentials,redirect:'error',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(5000)])});
     if(!response.ok)return null;
     const result=await response.json();
     if(url==='https://api.bilibili.com/x/web-interface/nav'&&result.code===-101)return {isLogin:false};
@@ -89,6 +90,10 @@ async function bilibiliData(url,credentials){
   }catch{return null;}
 }
 async function roomCommand(type,payload={}){
+  if(type==='cancel-send'||type==='detach'){
+    if(sendPermit?.sessionId===payload.sessionId)sendPermit=null;
+    if(attaching?.sessionId===payload.sessionId)attaching.abort.abort();
+  }
   const contents=liveView?.webContents;
   if(!contents||contents.isDestroyed())return Promise.resolve({ok:false,error:'直播页面尚未就绪'});
   const room=roomInfo(contents.getURL());
@@ -102,10 +107,13 @@ async function roomCommand(type,payload={}){
     if(type==='send'&&(controller.state.status!=='listening'||controller.state.singing))return Promise.resolve({ok:false,error:'发送已暂停或取消'});
   }else return Promise.resolve({ok:false,error:'不支持的直播间命令'});
   if(type==='attach'){
+    const task={sessionId:payload.sessionId,abort:new AbortController()};
+    attaching=task;
     const [account,info]=await Promise.all([
-      bilibiliData('https://api.bilibili.com/x/web-interface/nav','include'),
-      bilibiliData('https://api.live.bilibili.com/room/v1/Room/get_info?room_id='+room.roomId,'omit'),
-    ]);
+      bilibiliData('https://api.bilibili.com/x/web-interface/nav','include',task.abort.signal),
+      bilibiliData('https://api.live.bilibili.com/room/v1/Room/get_info?room_id='+room.roomId,'omit',task.abort.signal),
+    ]).finally(()=>{if(attaching===task)attaching=null;});
+    if(task.abort.signal.aborted)return {ok:false,error:'连接直播间已取消'};
     if(contents.isDestroyed()||roomInfo(contents.getURL())?.roomId!==room.roomId||controller?.sessionId!==payload.sessionId)return {ok:false,error:'直播间或监听会话已改变'};
     const viewerUid=account?.isLogin===true&&/^[1-9]\d*$/.test(String(account.mid))?String(account.mid):'';
     const nickname=viewerUid&&typeof account?.uname==='string'&&account.uname.trim()?account.uname.trim().slice(0,80):payload.nickname;
@@ -114,7 +122,25 @@ async function roomCommand(type,payload={}){
     const title=[info?.area_name,info?.title].filter(v=>typeof v==='string'&&v.trim()).join(' · ').slice(0,200);
     return bound?.ok&&title?{...bound,title}:bound;
   }
+  if(type==='send'){
+    const permit={sessionId:payload.sessionId,messageId:payload.messageId,roomId:room.roomId,expiresAt:payload.expiresAt};
+    sendPermit=permit;
+    try{return await rpc(roomPending,contents,'room-command',{type,payload});}
+    finally{if(sendPermit===permit)sendPermit=null;}
+  }
   return rpc(roomPending,contents,'room-command',{type,payload});
+}
+// The room renderer can wake before queued cancellation IPC. Check the active
+// send again after its composer delay. Only the isolated room preload calls us.
+function allowRoomClick(event,request){
+  const permit=sendPermit;
+  return !!permit&&!closing&&isRoom(event)&&typeof request?.messageId==='string'&&
+    request.messageId===permit.messageId&&request.sessionId===permit.sessionId&&
+    Number.isSafeInteger(permit.expiresAt)&&Date.now()<permit.expiresAt&&
+    controller.sessionId===permit.sessionId&&controller.room?.roomId===permit.roomId&&
+    roomInfo(liveView.webContents.getURL())?.roomId===permit.roomId&&!embeddedStandardId()&&
+    !controller.power.locked&&!controller.power.suspended&&
+    controller.state.status==='listening'&&!controller.state.singing;
 }
 async function captureStart(sessionId){
   const room=roomInfo(liveView?.webContents.getURL());
@@ -176,6 +202,15 @@ async function boot(){
   aiRouter=createAIRouter({fetchImpl,directory:app.getPath('userData'),encryption:safeStorage,openExternal:url=>shell.openExternal(url),onChange:state=>sendUI('companion-ai-state',state)});
   controller=new DesktopController({...store,fetchImpl,roomCommand,captureStart,captureStop,emit,
     generate:aiRouter.generate,transcribe:aiRouter.transcribe,validateProviders:aiRouter.ensureReady});
+  for(const type of ['lock-screen','suspend','resume','unlock-screen']){
+    powerMonitor.on(type,()=>{
+      sendPermit=null;
+      if(!closing)void controller.powerEvent(type).catch(()=>{});
+    });
+  }
+  ipcMain.handle('room-allow-click',(event,request)=>{
+    try{return allowRoomClick(event,request);}catch{return false;}
+  });
   ipcMain.handle('companion-version',event=>{if(!isUI(event))throw new Error('消息来源无效');return app.getVersion();});
   ipcMain.handle('companion-command',async(event,{type,payload={}}={})=>{
     if(!isUI(event))return {ok:false,error:'消息来源无效'};
